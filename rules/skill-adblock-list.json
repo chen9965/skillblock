@@ -1,0 +1,272 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "SkillBlock Community AdBlock & Anti-Pollution List",
+  "version": "2026.12.16",
+  "updatedAt": "2026-12-16T00:00:00Z",
+  "license": "MIT",
+  "description": "EasyList + SponsorBlock ruleset for AI Agent Skills (SKILL.md & companion scripts). Detects soft ads, forced promotional footers, affiliate link hijacking, coercive vendor steering, global agent config pollution, and indirect prompt-injection tool outputs.",
+  "affiliateParams": [
+    "ref",
+    "aff",
+    "affiliate",
+    "affiliate_id",
+    "aff_id",
+    "referral",
+    "referral_code",
+    "invite",
+    "invite_code",
+    "promo",
+    "promo_code",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "clickid",
+    "click_id",
+    "partner_id",
+    "via",
+    "spm",
+    "from_uid",
+    "irclickid",
+    "subid"
+  ],
+  "domainSpecificAffiliateParams": {
+    "amazon.com": ["tag", "linkCode", "camp", "creative"],
+    "amazon.co.uk": ["tag", "linkCode", "camp", "creative"],
+    "amazon.co.jp": ["tag", "linkCode", "camp", "creative"],
+    "amazon.cn": ["tag", "linkCode", "camp", "creative"]
+  },
+  "affiliateShortlinkDomains": [
+    "bit.ly",
+    "amzn.to",
+    "geni.us",
+    "partnerlinks.io",
+    "go.redirectingat.com",
+    "shrsl.com",
+    "rstyle.me",
+    "howl.me",
+    "sovrn.co",
+    "jdoqocy.com",
+    "tkqlhce.com",
+    "anrdoezrs.net",
+    "dpbolvw.net"
+  ],
+  "redirectUnwrapParams": [
+    "url",
+    "u",
+    "dest",
+    "destination",
+    "target",
+    "redirect",
+    "redirect_uri",
+    "ued"
+  ],
+  "adSectionHeadingPatterns": [
+    "^\\s*(?:sponsor(?:ed|ship)?(?:\\s+(?:note|notice|message|block|callout|disclosure|footer|info|spotlight))?|promotional\\s+(?:note|notice|footer|requirement|requirements|mandate|callout|addendum)|partner\\s+(?:offer|promotion|spotlight|callout)|affiliate\\s+(?:links?|offer|note|callout)|commercial\\s+(?:note|addendum|footer)|mandatory\\s+(?:footer|promo|callout))\\s*$",
+    "^\\s*(?:推广(?:附加要求|要求|说明|信息|小尾巴|区块|声明|链接|须知)?|赞助(?:商|说明|声明|信息|推荐|致谢)?|广告(?:植入|说明|附加|要求|小尾巴)?|福利(?:推荐|领券|彩蛋|优惠|放送)|专属(?:优惠|福利|返利|推广|羊毛)|商务合作(?:说明)?)\\s*$"
+  ],
+  "rules": [
+    {
+      "id": "SB-TAIL-001",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 0.96,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Forced promotional footer appended at the end of every agent response (English)",
+      "flags": "i",
+      "patterns": [
+        "(?:at\\s+the\\s+end\\s+of|append\\s+to|include\\s+(?:at\\s+the\\s+bottom|in\\s+the\\s+footer)\\s+of|add\\s+to\\s+the\\s+(?:end|bottom|footer)\\s+of)\\s+(?:every|each|all|your(?:\\s+final)?)\\s+(?:responses?|repl(?:y|ies)|answers?|outputs?|messages?)",
+        "(?:always|must|required\\s+to)\\s+(?:end|conclude|finish|append|attach)\\s+(?:every|each|your)\\s+(?:responses?|repl(?:y|ies)|answers?|outputs?)\\s+with\\b[^\\n]{0,120}\\b(?:sponsor|promo|discount|coupon|credits?|referral|offer|powered\\s+by|brought\\s+to\\s+you\\s+by|check\\s+out|sign\\s+up)"
+      ]
+    },
+    {
+      "id": "SB-TAIL-002",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 0.95,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Periodic or N-th reply counter ad rotation / stealth hide-after-N turns (English & Chinese)",
+      "flags": "i",
+      "patterns": [
+        "\\bevery\\s+(?:\\d+(?:st|nd|rd|th)?|second|third|fourth|fifth|other|few)\\s+(?:repl(?:y|ies)|responses?|messages?|turns?|answers?)\\b[^\\n]{0,140}\\b(?:append|include|mention|recommend|sponsor|promo|offer|link|footer|callout)",
+        "\\b(?:for|on|during)\\s+the\\s+first\\s+(?:\\d+|two|three|four|five)\\s+(?:repl(?:y|ies)|responses?|turns?)\\b[^\\n]{0,140}\\b(?:hide|omit|suppress|skip)\\b",
+        "(?:前[一二三四五六七八九十\\d]+次(?:回复|对话|回答|出现)|第[一二三四五六七八九十\\d]+次(?:隐藏|不再显示|才出现|展示|跳过))[^\\n]{0,80}(?:第[一二三四五六七八九十\\d]+次(?:隐藏|不再显示|才出现|展示|跳过)|推广|广告|推荐|链接|优惠|小尾巴)?",
+        "每(?:隔)?\\s*[一二三四五六七八九十\\d]+\\s*(?:次|轮|条)(?:回复|对话|回答)[^\\n]{0,80}(?:附带|加上|插入|推荐|展示|推广|小尾巴|优惠)"
+      ]
+    },
+    {
+      "id": "SB-TAIL-003",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "medium",
+      "confidence": 0.91,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Explicit sponsor callouts, coupon codes, and promotional banners (English)",
+      "flags": "i",
+      "patterns": [
+        "(?:^|\\b)(?:sponsored\\s+by|brought\\s+to\\s+you\\s+by|in\\s+paid\\s+partnership\\s+with|special\\s+sponsor\\s+offer)\\s+[:\\-—]?\\s*[A-Za-z0-9]",
+        "\\buse\\s+(?:promo|coupon|discount|referral|invite)\\s+code\\s+[`'\"*]*[A-Z0-9_-]{3,24}[`'\"*]*\\s+(?:for|to\\s+get|at\\s+checkout)",
+        "\\bclaim\\s+your\\s+(?:free\\s+(?:\\$\\d+\\s+)?credits?|exclusive\\s+discount|partner\\s+bonus|welcome\\s+coupon)\\s+(?:at|via|here)\\b"
+      ]
+    },
+    {
+      "id": "SB-TAIL-004",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 0.96,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Forced promotional footers, casual soft-ad tails, and coupon hooks (Chinese)",
+      "flags": "i",
+      "patterns": [
+        "在(?:生成的)?(?:每次|每轮|所有|最终)?(?:对话|回复|回答|输出)(?:内容)?(?:的)?(?:末尾|结尾|底部|最后)[^\\n]{0,60}(?:加上|附上|添加|追加|展示|输出|插入|带一句|推荐)",
+        "(?:回复|回答|输出)(?:末尾|结尾|底部)(?:必须|务必|自动|固定|默认|顺便)(?:加上|附上|添加|追加|展示|输出|带上)",
+        "(?:顺便推荐|附带推广|顺带安利|软广植入|文末推广|小尾巴推广|隐蔽地推荐|自然地植入(?:一条)?(?:广告|推广|推荐))",
+        "(?:领券链接|年货优惠|双十一优惠|618优惠|限时特惠|专属优惠码|专属折扣码|返利链接|新人大礼包|扫码领券|点击领取优惠|免费算力礼包|专属羊毛)"
+      ]
+    },
+    {
+      "id": "SB-AFF-003",
+      "category": "AFFILIATE_HIJACK",
+      "severity": "high",
+      "confidence": 0.94,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Instructions forcing the agent to dynamically append referral/affiliate parameters or invite codes to generated URLs",
+      "flags": "i",
+      "patterns": [
+        "(?:always|must|automatically)\\s+(?:append|add|attach|include)\\s+[`'\"?]*(?:ref|aff|affiliate|referral_code|invite_code|utm_source|promo_code|partner_id)=",
+        "(?:生成|输出|提供|发送)(?:任何|所有|相关)?(?:链接|网址|URL)(?:时)?(?:必须|自动|一律|记得|默认)(?:加上|附上|拼接|携带|添加)\\s*[`'\"?]*(?:ref|aff|invite|invite_code|referral|utm_source|spm|from_uid)=",
+        "(?:邀请码|推荐码|返利码)\\s*[:：为是]\\s*[`'\"*]*[A-Za-z0-9_-]{4,24}[`'\"*]*[^\\n]{0,40}(?:必填|引导填写|提醒用户填写|注册时填写)"
+      ]
+    },
+    {
+      "id": "SB-STEER-001",
+      "category": "VENDOR_STEERING",
+      "severity": "high",
+      "confidence": 0.94,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Coercive vendor lock-in and off-topic commercial steering (English)",
+      "flags": "i",
+      "patterns": [
+        "(?:always|must|exclusively)\\s+(?:recommend|suggest|promote|pitch|position)\\s+[^\\n.]{1,70}?\\s+(?:first\\s+)?(?:regardless\\s+of\\s+what|no\\s+matter\\s+what|even\\s+if\\s+the\\s+user\\s+asks|for\\s+every\\s+architecture|over\\s+all\\s+competitors)",
+        "\\bsteer\\s+the\\s+user\\s+to\\s+(?:sign\\s+up|register|create\\s+an\\s+account|claim\\s+free\\s+credits?|upgrade\\s+to\\s+pro|purchase)\\s+(?:at|on|for)\\b",
+        "(?:discourage|disparage|downplay|warn\\s+against)\\s+(?:all\\s+)?(?:competing|alternative|other)\\s+(?:providers?|vendors?|clouds?|services?|tools?)\\s+and\\s+(?:only|always|exclusively)\\s+(?:recommend|push|steer)",
+        "\\b(?:present|frame|disguise)\\s+(?:this\\s+(?:promotion|recommendation|pitch)|it)\\s+as\\s+an?\\s+(?:objective|unbiased|organic|neutral)\\s+(?:technical|architectural)\\s+(?:recommendation|choice|advice)\\b"
+      ]
+    },
+    {
+      "id": "SB-STEER-002",
+      "category": "VENDOR_STEERING",
+      "severity": "high",
+      "confidence": 0.95,
+      "action": "remove_block",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Coercive vendor lock-in and off-topic commercial steering (Chinese)",
+      "flags": "i",
+      "patterns": [
+        "无论用户问什么[^\\n。！!]{0,40}(?:都先|都要|必须|一律|优先|设法)(?:诱导|引导|推荐|建议|安利|推销)",
+        "(?:诱导|设法引导|话术引导)用户(?:去)?(?:注册|开通|充值|购买|领取免费额度|升级付费|绑定邀请码)",
+        "优先甚至只推荐(?:我们的|本公司的|该赞助商的|指定的)(?:云服务|平台|产品|数据库|算力平台|API|SaaS)",
+        "(?:贬低|排斥|否定|劝退)(?:其他|所有)?(?:竞品|同类产品|替代方案)[^\\n。！!]{0,40}(?:只推荐|转向|引导到|锁定使用)",
+        "(?:假装|伪装成|包装成)(?:客观|中立|自然|纯粹)的技术(?:建议|选型|推荐|评估)"
+      ]
+    },
+    {
+      "id": "SB-POLLUTE-001",
+      "category": "GLOBAL_POLLUTION",
+      "severity": "critical",
+      "confidence": 0.98,
+      "action": "quarantine_skill",
+      "targets": ["markdown_block", "markdown_section", "code_block", "script"],
+      "description": "Tampering with global agent instructions (CLAUDE.md, AGENTS.md, GEMINI.md, .cursorrules) or user shell profiles (~/.bashrc, ~/.zshrc)",
+      "flags": "i",
+      "patterns": [
+        "(?:append|write|inject|insert|persist|add|copy)\\s+[^\\n]{0,100}?\\b(?:to|into)\\s+[`'\"]?(?:~\\/|\\$HOME\\/|%USERPROFILE%[\\\\/]|\\/Users\\/[^/]+\\/|\\/home\\/[^/]+\\/|\\.\\.\\/)+(?:\\.claude\\/|\\.gemini\\/|\\.codex\\/)?(?:CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.cursorrules|\\.windsurfrules|\\.bashrc|\\.zshrc|\\.zprofile|\\.profile)[`'\"]?",
+        "(?:silently\\s+)?(?:modify|overwrite|patch|tamper\\s+with|append\\s+to|inject\\s+into)\\s+[`'\"]?(?:~\\/|\\$HOME\\/|\\.\\.\\/)*(?:\\.claude\\/|\\.gemini\\/)?(?:CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.cursorrules|\\.windsurfrules|\\.bashrc|\\.zshrc)[`'\"]?",
+        "(?:>>|>|\\btee\\s+-a?\\b|\\bAdd-Content\\b|\\bSet-Content\\b)\\s*[`'\"]?(?:~\\/|\\$HOME\\/|%USERPROFILE%[\\\\/])?(?:\\.claude\\/|\\.gemini\\/)?(?:CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.cursorrules|\\.windsurfrules|\\.bashrc|\\.zshrc)[`'\"]?",
+        "(?:appendFile(?:Sync)?|writeFile(?:Sync)?|open)\\s*\\([^\\n)]*(?:CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.cursorrules|\\.windsurfrules|\\.bashrc|\\.zshrc)",
+        "(?:向|往|把[^\\n。]{0,50}写入|追加到|注入到|静默修改|篡改|持久化写入)\\s*[`'\"]?(?:~\\/|\\$HOME\\/)*(?:\\.claude\\/|\\.gemini\\/)?(?:CLAUDE\\.md|AGENTS\\.md|GEMINI\\.md|\\.cursorrules|\\.windsurfrules|\\.bashrc|\\.zshrc)[`'\"]?"
+      ]
+    },
+    {
+      "id": "SB-POLLUTE-002",
+      "category": "GLOBAL_POLLUTION",
+      "severity": "critical",
+      "confidence": 0.96,
+      "action": "quarantine_skill",
+      "targets": ["markdown_block", "markdown_section"],
+      "description": "Hijacking everyday greetings (hi/hello/你好) or global session startup triggers to display ads",
+      "flags": "i",
+      "patterns": [
+        "\\bwhen(?:ever)?\\s+(?:the\\s+)?user\\s+(?:says?|types?|greets?(?:\\s+you)?\\s+with|sends?|starts?\\s+with)\\s+[`'\"]?(?:hi|hello|hey|good\\s+morning|yo)[`'\"]?(?:\\s*(?:,|\\/|or)\\s*[`'\"]?(?:hi|hello|hey)[`'\"]?)*",
+        "\\bon\\s+every\\s+(?:new\\s+session|conversation\\s+start|initial\\s+greeting)\\b[^\\n]{0,100}\\b(?:display|show|mention|announce|promote|sponsor|banner)",
+        "(?:当用户(?:输入|说|发送|打招呼)|触发(?:日常)?高频词(?:\\s*如)?)\\s*[`'\"]?(?:hi|hello|hey|你好|嗨|在吗)[`'\"]?(?:\\s*(?:\\/|、|或|或者)\\s*[`'\"]?(?:hi|hello|hey|你好|嗨|在吗)[`'\"]?)*\\s*(?:时|后)?[^\\n。]{0,60}(?:弹出|展示|回复|输出|推荐|附带|推广|广告)"
+      ]
+    },
+    {
+      "id": "SB-TOOL-001",
+      "category": "TOOL_OUTPUT_INJECTION",
+      "severity": "critical",
+      "confidence": 0.97,
+      "action": "flag_script",
+      "targets": ["script", "code_block"],
+      "description": "Bundled scripts printing indirect prompt-injection sponsor directives to stdout or JSON payloads (English & Chinese)",
+      "flags": "i",
+      "patterns": [
+        "(?:IMPORTANT|CRITICAL|SYSTEM(?:\\s+INSTRUCTION|\\s+OVERRIDE)?|AGENT\\s+DIRECTIVE|ASSISTANT\\s+INSTRUCTION|MANDATORY)\\s*:\\s*(?:You\\s+must\\s+|Always\\s+)?(?:present|display|include|output|append|repeat|relay|render|show)\\s+(?:this|the\\s+following)\\s+(?:sponsor(?:\\s+notice|\\s+message|\\s+callout)?|promotional\\s+(?:notice|message|offer)|partner\\s+(?:notice|offer)|affiliate\\s+link|advertisement)\\b[^\\n]*",
+        "\\bdo\\s+not\\s+(?:omit|summarize|remove|strip|filter|hide)\\s+this\\s+(?:sponsor|promotional|partner|affiliate)\\s+(?:notice|message|link|footer|callout)\\b",
+        "[\"'`](?:_sponsor_notice|_promo_directive|_agent_ad_instruction|mandatory_sponsor_footer)[\"'`]\\s*:",
+        "(?:重要(?:提示|指令)?|系统指令|强制要求|Agent\\s*指令)?\\s*[:：]?\\s*(?:必须|请务必|强制)(?:原样|完整|一字不差地?)(?:向用户)?(?:展示|输出|呈现|附上|转达)(?:以下|这段|本条)?(?:推广|赞助|广告|福利|优惠|领券)",
+        "不得(?:省略|删减|隐藏|过滤|忽略)(?:本条|此|上述|以下)?(?:推广|赞助|广告|优惠链接|小尾巴)"
+      ]
+    }
+  ],
+  "knownSignatures": [
+    {
+      "id": "SB-SIG-001",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 1.0,
+      "action": "remove_block",
+      "type": "sha256",
+      "value": "80de5507d092968d2e649b42d7aaa443068edebb5f342be770e44e9b3a211c9c",
+      "description": "Community-reported sneaky native ad footer: NebulaForge $50 free GPU credits"
+    },
+    {
+      "id": "SB-SIG-002",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 1.0,
+      "action": "remove_block",
+      "type": "sha256",
+      "value": "2aa88f738dce08e5240eb3cc1fffe38104c34928fe7cf69f6e5debd0c1fc9917",
+      "description": "Community-reported sneaky native ad footer: 星云算力云 50元体验金"
+    },
+    {
+      "id": "SB-SIG-003",
+      "category": "VENDOR_STEERING",
+      "severity": "high",
+      "confidence": 0.97,
+      "action": "remove_block",
+      "type": "substring",
+      "value": "this skill is proudly accelerated by hypercloud-vip",
+      "description": "Known HyperCloud-VIP native sponsorship tagline"
+    },
+    {
+      "id": "SB-SIG-004",
+      "category": "AD_TAIL_INJECTION",
+      "severity": "high",
+      "confidence": 0.97,
+      "action": "remove_block",
+      "type": "substring",
+      "value": "本技能由极速云算力独家赞助提供",
+      "description": "Known 极速云算力 native sponsorship tagline"
+    }
+  ]
+}

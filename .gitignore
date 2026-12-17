@@ -1,0 +1,12 @@
+node_modules/
+.skillblock-quarantine/
+.skillblock-allowlist.json
+.skillblock-receipt.json
+.env
+.env.*
+*.tgz
+tests/.tmp-workspace/
+coverage/
+*.log
+.DS_Store
+Thumbs.db

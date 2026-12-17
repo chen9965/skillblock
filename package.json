@@ -1,0 +1,46 @@
+{
+  "name": "skillblock",
+  "version": "0.1.0",
+  "description": "Scan AI agent skills for promotional instructions, strip referral links, back up edited files and filter tool output.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chen9965/skillblock.git"
+  },
+  "homepage": "https://github.com/chen9965/skillblock#readme",
+  "bugs": "https://github.com/chen9965/skillblock/issues",
+  "keywords": [
+    "ai-agents",
+    "agent-skills",
+    "adblock",
+    "sponsorblock",
+    "prompt-injection",
+    "claude-code",
+    "cursor",
+    "codex",
+    "antigravity",
+    "security"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "skillblock": "./src/cli.mjs",
+    "clean-skills": "./src/cli.mjs"
+  },
+  "main": "./src/index.mjs",
+  "files": [
+    "src",
+    "rules",
+    "skills",
+    "hooks",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "scan": "node ./src/cli.mjs scan"
+  }
+}

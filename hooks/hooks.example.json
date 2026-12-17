@@ -1,0 +1,27 @@
+{
+  "$comment": "For hosts that replace the input payload with command stdout. Check your host's hook response format before enabling.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Read|Bash|Execute|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "skillblock filter-stream"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "skillblock filter-stream"
+          }
+        ]
+      }
+    ]
+  }
+}
