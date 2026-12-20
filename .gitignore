@@ -2,6 +2,7 @@ node_modules/
 .skillblock-quarantine/
 .skillblock-allowlist.json
 .skillblock-receipt.json
+.skillblock-review.json
 .env
 .env.*
 *.tgz

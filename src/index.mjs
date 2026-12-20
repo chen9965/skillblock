@@ -1,3 +1,5 @@
+export { agentReview, reviewWithAgent } from './agent-review.mjs';
+
 export {
   PACKAGE_ROOT,
   SCRIPT_EXTENSIONS,
@@ -18,17 +20,17 @@ export {
   inspectUrl,
   loadRuleset,
   parseMarkdownStructure,
-  scanSkills,
+  scanSkills as scanByRules,
 } from './detector.mjs';
 
 export {
   SkillBlockBlockedError,
   backupToQuarantine,
-  cleanSkills,
+  cleanSkills as cleanByRules,
   cleanUrl,
   createUnifiedDiff,
   diffQuarantine,
-  installClean,
+  installClean as installByRules,
   restoreQuarantine,
   sanitizeSkillContent,
   sha256Hex,
@@ -45,11 +47,10 @@ export {
   applyNeutralityGuard,
   buildSemanticAuditPrompt,
   generateNeutralityGuard,
-  runSemanticAuditWithLLM,
 } from './guard.mjs';
 
 export {
-  addCleanSkills,
+  addCleanSkills as addByRules,
   loadAllowlist,
   resolveAllowlistPath,
   resolveClientSkillsRoot,

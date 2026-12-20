@@ -391,8 +391,11 @@ export function discoverSkills(options = {}) {
   const seenSkillFiles = new Set();
 
   function walk(dirPath, depth) {
-    if (depth > maxDepth) return;
-    const resolvedDir = path.resolve(dirPath);
+    if (depth > maxDepth) {
+      if (options.strictDiscovery) throw new Error(`Skill discovery depth exceeded at ${dirPath}`);
+      return;
+    }
+    const resolvedDir = options.resolveInstalledLinks ? fs.realpathSync(dirPath) : path.resolve(dirPath);
     const baseName = path.basename(resolvedDir);
 
     if (ALWAYS_SKIP_DIRS.has(baseName)) return;
@@ -409,7 +412,8 @@ export function discoverSkills(options = {}) {
     let entries;
     try {
       entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (options.strictDiscovery) throw err;
       return;
     }
 
@@ -427,6 +431,13 @@ export function discoverSkills(options = {}) {
     }
 
     for (const entry of entries) {
+      // Clients often link each installed package into one or more skills roots.
+      // Resolve only top-level client links for read-only inventory.
+      if (options.resolveInstalledLinks && depth === 0 && entry.isSymbolicLink()) {
+        const link = path.join(resolvedDir, entry.name);
+        if (fs.existsSync(path.join(link, 'SKILL.md'))) walk(link, 1);
+        continue;
+      }
       if (!entry.isDirectory()) continue;
       if (ALWAYS_SKIP_DIRS.has(entry.name)) continue;
       walk(path.join(resolvedDir, entry.name), depth + 1);

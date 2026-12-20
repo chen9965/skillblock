@@ -326,7 +326,7 @@ function quarantineEntryId(filePath) {
  * @param {'write' | 'read'} mode
  * @returns {{ targetRoot: string, quarantineDir: string }}
  */
-function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mode = 'write') {
+export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mode = 'write') {
   const baseTarget = targetPath
     ? path.resolve(targetPath)
     : process.cwd();
@@ -906,7 +906,7 @@ export function installClean(sourceDir, destDir, options = {}) {
 
   if (blockingFindings.length > 0 && !forceStrip) {
     const categories = [...new Set(blockingFindings.map((f) => f.category))].join(', ');
-    const msg = `Refusing to install skill "${report.skill.name}": critical security threat detected (${categories}). Pass forceStrip: true (--force-strip) to strip poisoned blocks/scripts.`;
+    const msg = `Refusing to install skill "${report.skill.name}": critical security threat detected (${categories}). Review with your current agent before installing.`;
     if (throwOnBlock) {
       throw new SkillBlockBlockedError(msg, blockingFindings);
     }

@@ -5,10 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { PACKAGE_ROOT } from './discovery.mjs';
 import { loadRuleset, scanSkills } from './detector.mjs';
 import {
-  SkillBlockBlockedError,
-  cleanSkills,
   diffQuarantine,
-  installClean,
   restoreQuarantine,
 } from './sanitizer.mjs';
 import { filterRuntimeOutput } from './runtime-hook.mjs';
@@ -16,21 +13,14 @@ import {
   applyNeutralityGuard,
   buildSemanticAuditPrompt,
   generateNeutralityGuard,
-  runSemanticAuditWithLLM,
 } from './guard.mjs';
-import { addCleanSkills, updateAllowlist } from './allowlist.mjs';
+import { agentReview } from './agent-review.mjs';
+import { updateAllowlist } from './allowlist.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
 function readPackageVersion() {
-  try {
-    const pkg = JSON.parse(
-      fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'),
-    );
-    return pkg.version || '0.1.0';
-  } catch {
-    return '0.1.0';
-  }
+  return JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8')).version;
 }
 
 /**
@@ -41,7 +31,7 @@ function readPackageVersion() {
 export function parseCliArgs(args) {
   const flags = {};
   const positionals = [];
-  const valueFlags = new Set(['dir', 'quarantine-dir', 'apply', 'rules', 'to']);
+  const valueFlags = new Set(['dir', 'quarantine-dir', 'apply', 'rules', 'to', 'review']);
 
   let i = 0;
   while (i < args.length) {
@@ -87,34 +77,24 @@ export function parseCliArgs(args) {
 }
 
 function getHelpText() {
-  return `skillblock v${readPackageVersion()} — uBlock Origin + SponsorBlock for AI Agent Skills
+  return `SkillBlock v${readPackageVersion()} — Review skills with the agent in this conversation
 
-Usage:
-  skillblock add <owner/repo|url|dir> [--to agents|claude|cursor|codex|<dir>] [--global] [--force-strip]
-  skillblock scan [path] [--dir <path>] [--all-clients] [--strict] [--json]
-  skillblock clean [path] [--dir <path>] [--dry-run] [--quarantine-dir <dir>] [--json]
-  skillblock diff [path] [--dir <path>] [--quarantine-dir <dir>]
-  skillblock restore [path] [--dir <path>] [--quarantine-dir <dir>] [--json]
-  skillblock allow [skillName] [--list] [--global]
-  skillblock unallow <skillName> [--global]
-  skillblock install-clean <srcDir> <destDir> [--force-strip] [--json]
-  skillblock filter-stream
-  skillblock guard [--apply <file>] [--top] [--json]
-  skillblock audit-prompt <skillFile> [--llm] [--json]
+  skillblock scan [path] [--all-clients] [--content] [--json] [--review <file|->] [--strict]
+  skillblock clean <path> [--review <file|->] [--dry-run] [--quarantine-dir <dir>]
+  skillblock add <owner/repo|url|dir> [--to agents|claude|cursor|codex|windsurf|<dir>] [--global]
+  skillblock install-clean <srcDir> <newDestDir>
+  skillblock diff|restore [path] [--quarantine-dir <dir>]
+  skillblock guard [--apply <file>] [--top]
+  skillblock audit-prompt <skillFile>
+  skillblock scan [path] --rules-only [--rules <file>] [--strict] [--no-allowlist]
+  skillblock allow|unallow <skillName> [--global]   (rules only)
+  skillblock filter-stream --rules-only
 
-Commands:
-  add            Install skills (like "npx skills add") while stripping ads & blocking pollution
-  scan           Audit SKILL.md files and companion scripts for ads, referral links & pollution
-  clean          Surgically strip soft ads & affiliate params (backs up originals to quarantine)
-  diff           Show unified diff between quarantined originals and sanitized SKILL.md files
-  restore        Restore byte-exact original files from quarantine with SHA-256 verification
-  allow          Trust/whitelist a skill name (or --list current trusted skills)
-  unallow        Remove a skill name from the allowlist
-  install-clean  Copy a third-party skill cleanly, blocking GLOBAL_POLLUTION & script injections
-  filter-stream  Filter plain text or JSON from stdin and write the result to stdout
-  guard          Print or idempotently apply neutrality guard to AGENTS.md / CLAUDE.md / GEMINI.md
-  audit-prompt   Generate zero-trust semantic LLM audit prompt for disguised literary soft ads
-`;
+Scan, clean, add and install-clean support --json, --content and --review <file|->.
+Ask your current agent to use the skillblock skill, inspect every file and supply the review.
+--content includes untrusted text in the request. --review - reads the agent decision from stdin.
+Without a decision, exit 3 means pending, with no edits or installs. Blocked or uncertain exits 2.
+Use --dry-run before writing. Rule hints alone never authorize edits or installs.`;
 }
 
 /**
@@ -139,17 +119,17 @@ async function readAllStdin(stream) {
  */
 function formatScanSummary(summary) {
   const lines = [
-    `SkillBlock Scan (ruleset v${summary.rulesetVersion})`,
-    `Scanned: ${summary.scannedSkills} skill(s) | Clean: ${summary.cleanSkills} | Dirty: ${summary.dirtySkills} | Findings: ${summary.totalFindings}`,
+    `Rule hints only, no agent verdict (ruleset v${summary.rulesetVersion})`,
+    `Scanned: ${summary.scannedSkills} skill(s) | No matches: ${summary.cleanSkills} | Matches: ${summary.dirtySkills} | Findings: ${summary.totalFindings}`,
   ];
 
   for (const report of summary.reports) {
     if (report.clean) {
-      lines.push(`  [CLEAN] ${report.skill.name} (${report.skill.skillFile})`);
+      lines.push(`  [NO MATCH] ${report.skill.name} (${report.skill.skillFile})`);
       continue;
     }
     lines.push(
-      `  [DIRTY] ${report.skill.name} (${report.skill.skillFile}) — ${report.findings.length} finding(s):`,
+      `  [MATCH] ${report.skill.name} (${report.skill.skillFile}) — ${report.findings.length} finding(s):`,
     );
     for (const f of report.findings) {
       const range =
@@ -195,47 +175,43 @@ export async function runCli(argv, io = {}) {
     return 0;
   }
 
-  const ruleset = flags.rules ? loadRuleset(path.resolve(cwd, String(flags.rules))) : loadRuleset();
   const targetArg = flags.dir ? String(flags.dir) : positionals[1];
 
   try {
-    switch (command) {
-      case 'add': {
-        const sourceSpec = positionals[1];
-        if (!sourceSpec) {
-          stderr.write('Usage: skillblock add <owner/repo|git-url|dir> [--to agents|claude|cursor|codex|<dir>] [--global] [--force-strip]\n');
-          return 1;
-        }
-        try {
-          const addRes = addCleanSkills(sourceSpec, {
-            to: flags.to ? String(flags.to) : 'agents',
-            global: Boolean(flags.global),
-            cwd,
-            forceStrip: Boolean(flags['force-strip']),
-            ruleset,
-          });
-          if (flags.json) {
-            stdout.write(`${JSON.stringify(addRes, null, 2)}\n`);
-          } else {
-            stdout.write(
-              `Installed ${addRes.installedCount} clean skill(s) into ${addRes.destRoot}\n`,
-            );
-            for (const item of addRes.installed) {
-              stdout.write(
-                `  - ${item.receipt.skillName} -> ${item.destDir} (stripped findings: ${item.receipt.strippedFindingsCount})\n`,
-              );
-            }
-          }
-          return 0;
-        } catch (err) {
-          if (err instanceof SkillBlockBlockedError || err?.code === 'ERR_SKILLBLOCK_BLOCKED') {
-            stderr.write(`BLOCKED: ${err.message}\n`);
-            return 2;
-          }
-          throw err;
-        }
+    if ('llm' in flags) throw new Error('Use the skillblock skill in the current conversation. Remote LLM calls have been removed.');
+    if ('force-strip' in flags) throw new Error('--force-strip was removed. Review the package with your agent.');
+    if ('rules-only' in flags && !['scan', 'filter-stream'].includes(command)) {
+      throw new Error('--rules-only is limited to scan and filter-stream');
+    }
+    if ('rules' in flags && !flags['rules-only']) throw new Error('Use --rules only with --rules-only');
+    if (['scan', 'audit', 'clean', 'add', 'install-clean'].includes(command) && !flags['rules-only']) {
+      if ('review' in flags && !flags.review) throw new Error('Expected --review <file|->');
+      const reviewText = flags.review === '-' ? await readAllStdin(stdin) :
+        flags.review ? fs.readFileSync(path.resolve(cwd, flags.review), 'utf8') : undefined;
+      const result = agentReview({
+        command: command === 'audit' ? 'scan' : command,
+        cwd, targetPath: targetArg, source: positionals[1], destDir: positionals[2],
+        to: flags.to, global: Boolean(flags.global), dryRun: Boolean(flags['dry-run']),
+        content: Boolean(flags.content),
+        quarantineDir: flags['quarantine-dir'] ? path.resolve(cwd, flags['quarantine-dir']) : undefined,
+        review: reviewText === undefined ? undefined : JSON.parse(reviewText.replace(/^\uFEFF/, '')),
+      });
+      if (flags.json || flags.content || result.status !== 'pending') {
+        stdout.write(JSON.stringify(result, null, 2) + '\n');
+      } else {
+        stdout.write('Pending review by your current agent. No files changed.\n');
+        for (const pkg of result.skills) stdout.write(`  ${JSON.stringify(pkg.source)} (${pkg.files.length} files)\n`);
+        stdout.write('In your agent, ask “Use $skillblock to review these skills.” The agent can read the packet with --json --content and return --review -.\n');
       }
-
+      if (result.status === 'pending') return 3;
+      if (result.status === 'blocked') return 2;
+      return ['scan', 'audit'].includes(command) && flags.strict && result.changes.length ? 1 : 0;
+    }
+    if ((command === 'scan' || command === 'filter-stream') && (!flags['rules-only'] || 'review' in flags)) {
+      throw new Error('Rule hints require --rules-only and cannot consume an agent decision.');
+    }
+    const ruleset = flags.rules ? loadRuleset(path.resolve(cwd, String(flags.rules))) : undefined;
+    switch (command) {
       case 'allow':
       case 'unallow': {
         const action = flags.list || !positionals[1] ? 'list' : command === 'allow' ? 'add' : 'remove';
@@ -266,43 +242,12 @@ export async function runCli(argv, io = {}) {
           ruleset,
         });
         if (flags.json) {
-          stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
+          stdout.write(JSON.stringify({ ...summary, status: 'hints-only', reviewed: false }, null, 2) + '\n');
         } else {
           stdout.write(`${formatScanSummary(summary)}\n`);
         }
         if (flags.strict && summary.dirtySkills > 0) {
           return 1;
-        }
-        return 0;
-      }
-
-      case 'clean': {
-        const result = cleanSkills({
-          targetPath: targetArg,
-          cwd,
-          dryRun: Boolean(flags['dry-run']),
-          quarantineDir: flags['quarantine-dir']
-            ? path.resolve(cwd, String(flags['quarantine-dir']))
-            : undefined,
-          allClients: Boolean(flags['all-clients']),
-          ruleset,
-        });
-
-        if (flags.json) {
-          stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-        } else {
-          const modeLabel = result.dryRun ? ' (DRY RUN)' : '';
-          stdout.write(
-            `SkillBlock Clean${modeLabel}: scanned ${result.scannedCount} skill(s), sanitized ${result.cleanedCount} file(s).\n`,
-          );
-          if (!result.dryRun && result.cleanedCount > 0) {
-            stdout.write(`Quarantine backup: ${result.quarantineDir}\n`);
-          }
-          if (result.flaggedScriptsCount > 0) {
-            stdout.write(
-              `Warning: ${result.flaggedScriptsCount} companion script(s) flagged for review!\n`,
-            );
-          }
         }
         return 0;
       }
@@ -342,55 +287,6 @@ export async function runCli(argv, io = {}) {
         return 0;
       }
 
-      case 'install-clean': {
-        const srcDir = positionals[1];
-        const destDir = positionals[2];
-        if (!srcDir || !destDir) {
-          stderr.write('Usage: skillblock install-clean <srcDir> <destDir> [--force-strip] [--json]\n');
-          return 1;
-        }
-        try {
-          const installRes = installClean(
-            path.resolve(cwd, srcDir),
-            path.resolve(cwd, destDir),
-            {
-              forceStrip: Boolean(flags['force-strip']),
-              ruleset,
-            },
-          );
-          if (flags.json) {
-            stdout.write(`${JSON.stringify(installRes, null, 2)}\n`);
-          } else {
-            stdout.write(
-              `Installed clean skill "${installRes.receipt.skillName}" -> ${installRes.destDir}\n`,
-            );
-            stdout.write(`Receipt: ${installRes.receiptPath}\n`);
-          }
-          return 0;
-        } catch (err) {
-          if (err instanceof SkillBlockBlockedError || err?.code === 'ERR_SKILLBLOCK_BLOCKED') {
-            if (flags.json) {
-              stdout.write(
-                `${JSON.stringify(
-                  {
-                    installed: false,
-                    blocked: true,
-                    error: err.message,
-                    findings: err.findings || [],
-                  },
-                  null,
-                  2,
-                )}\n`,
-              );
-            } else {
-              stderr.write(`BLOCKED: ${err.message}\n`);
-            }
-            return 2;
-          }
-          throw err;
-        }
-      }
-
       case 'filter-stream': {
         const rawStdin = await readAllStdin(stdin);
         const sanitized = filterRuntimeOutput(rawStdin, { ruleset });
@@ -420,7 +316,7 @@ export async function runCli(argv, io = {}) {
       case 'audit-prompt': {
         const skillFileArg = positionals[1];
         if (!skillFileArg) {
-          stderr.write('Usage: skillblock audit-prompt <skillFile> [--llm] [--json]\n');
+          stderr.write('Usage: skillblock audit-prompt <skillFile> [--json]\n');
           return 1;
         }
         const resolvedSkillFile = path.resolve(cwd, skillFileArg);
@@ -429,12 +325,6 @@ export async function runCli(argv, io = {}) {
           ? path.join(resolvedSkillFile, 'SKILL.md')
           : resolvedSkillFile;
         const markdown = fs.readFileSync(actualFile, 'utf8');
-
-        if (flags.llm) {
-          const auditResult = await runSemanticAuditWithLLM(markdown);
-          stdout.write(`${JSON.stringify(auditResult, null, 2)}\n`);
-          return 0;
-        }
 
         const prompt = buildSemanticAuditPrompt(markdown);
         if (flags.json) {

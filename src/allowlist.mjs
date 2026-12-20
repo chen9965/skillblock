@@ -130,23 +130,9 @@ export function resolveClientSkillsRoot(options = {}) {
   return path.resolve(cwd, target);
 }
 
-/**
- * Install one or more skills from a local directory, Git URL, or GitHub `owner/repo` shorthand
- * while automatically stripping soft ads & referral tracking and blocking supply-chain pollution.
- *
- * @param {string} sourceSpec
- * @param {{
- *   to?: string,
- *   global?: boolean,
- *   cwd?: string,
- *   homeDir?: string,
- *   forceStrip?: boolean,
- *   ruleset?: object
- * }} [options]
- */
-export function addCleanSkills(sourceSpec, options = {}) {
+// Keep a temporary checkout alive only while the synchronous consumer reads it.
+export function withSkillSource(sourceSpec, options, useSource) {
   const cwd = options.cwd || process.cwd();
-  const destRoot = resolveClientSkillsRoot(options);
   const localCandidate = path.resolve(cwd, sourceSpec);
   const isLocal = fs.existsSync(localCandidate);
 
@@ -172,6 +158,29 @@ export function addCleanSkills(sourceSpec, options = {}) {
       scanRoot = tempCloneDir;
     }
 
+    return useSource(scanRoot, isLocal);
+  } finally {
+    if (tempCloneDir && fs.existsSync(tempCloneDir)) {
+      fs.rmSync(tempCloneDir, { recursive: true, force: true });
+    }
+  }
+}
+
+export function installFolderName(skill, scanRoot) {
+  const slug = skill.skillDir === scanRoot
+    ? String(skill.frontmatter?.name || '').replace(/[^A-Za-z0-9_.-]/g, '-')
+    : path.basename(skill.skillDir);
+  if (!slug || /^\.+$/.test(slug) || /[\\/:\x00-\x1f]|[. ]$/.test(slug)) {
+    throw new Error('Expected a skill name that identifies a child directory.');
+  }
+  return slug;
+}
+
+// Explicit legacy rules API. The CLI uses the current agent's review.
+export function addCleanSkills(sourceSpec, options = {}) {
+  const cwd = options.cwd || process.cwd();
+  const destRoot = resolveClientSkillsRoot(options);
+  return withSkillSource(sourceSpec, options, (scanRoot) => {
     const discovered = discoverSkills({
       targetPath: scanRoot,
       cwd,
@@ -185,15 +194,7 @@ export function addCleanSkills(sourceSpec, options = {}) {
     fs.mkdirSync(destRoot, { recursive: true });
     const installed = [];
     for (const skill of discovered) {
-      const folderName = path.basename(skill.skillDir);
-      const slug =
-        folderName && folderName !== '.' && folderName !== path.basename(scanRoot)
-          ? folderName
-          : String(skill.name || 'skill').replace(/[^A-Za-z0-9_.-]/g, '-');
-      if (!slug || /^\.+$/.test(slug)) {
-        throw new Error('Expected a skill name that identifies a child directory.');
-      }
-      const skillDest = path.join(destRoot, slug);
+      const skillDest = path.join(destRoot, installFolderName(skill, scanRoot));
       const res = installClean(skill.skillDir, skillDest, {
         forceStrip: options.forceStrip,
         ruleset: options.ruleset,
@@ -207,9 +208,5 @@ export function addCleanSkills(sourceSpec, options = {}) {
       installedCount: installed.length,
       installed,
     };
-  } finally {
-    if (tempCloneDir && fs.existsSync(tempCloneDir)) {
-      fs.rmSync(tempCloneDir, { recursive: true, force: true });
-    }
-  }
+  });
 }

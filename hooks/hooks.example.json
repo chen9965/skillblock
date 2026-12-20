@@ -1,5 +1,5 @@
 {
-  "$comment": "For hosts that replace the input payload with command stdout. Check your host's hook response format before enabling.",
+  "$comment": "Optional rule prefilter only. Have the current agent inspect unfiltered input for a full review. For hosts that replace the input payload with command stdout. Check your host's hook response format before enabling.",
   "hooks": {
     "PostToolUse": [
       {
@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "skillblock filter-stream"
+            "command": "skillblock filter-stream --rules-only"
           }
         ]
       }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "skillblock filter-stream"
+            "command": "skillblock filter-stream --rules-only"
           }
         ]
       }
