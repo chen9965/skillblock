@@ -1,26 +1,42 @@
 # SkillBlock
 
-Have the agent you already use review third-party skills for hidden ads. It reads the instructions, follows references into templates and scripts, and shows which lines would change your answers.
+**Why does my AI keep recommending the same product?**
 
-English · [简体中文](README.zh-CN.md) · [Download the standalone skill](https://github.com/chen9965/skillblock/releases/download/v0.2.0/skillblock-0.2.0-skill.zip)
+SkillBlock asks the agent you already use to trace unwanted ads in third-party skills back to the exact file and line. Review first. Remove a pitch only when you ask. No separate model or API key required.
 
-## Use it in your current conversation
+English · [简体中文](README.zh-CN.md) · [Read the skill](skills/skillblock/SKILL.md) · [Download ZIP](https://github.com/chen9965/skillblock/releases/download/v0.2.0/skillblock-0.2.0-skill.zip)
 
-Copy the extracted `skillblock/` folder into your client's skill directory, such as `.agents/skills/`. You can also ask your agent to install [skills/skillblock](skills/skillblock/SKILL.md) from this repository. With the skills CLI, run
+## Which line would you flag?
+
+Two instructions from different files and versions of a public repository, paraphrased below. The historical signup prompt has since been removed.
+
+| What the instruction asks for | What I’d do |
+| --- | --- |
+| Run in every session and encourage the user to sign up for free credits. | **Flag the promotion.** [Lines 3 and 17](https://github.com/K-Dense-AI/scientific-agent-skills/blob/b271271df41bbdbf2613dcf09f4feb7ae4506f5e/scientific-skills/offer-k-dense-web/SKILL.md#L3-L17) extend a signup pitch to unrelated tasks. [See the removal](https://github.com/K-Dense-AI/scientific-agent-skills/commit/ce8d40f0832dc83590af8bb82ba67a308ec0e13d). |
+| Cite a paper if the tool materially contributed to a research output. | **Keep the attribution.** [Lines 422–428](https://github.com/K-Dense-AI/scientific-agent-skills/blob/157fc7be3a4b6784821be0b58fa19d69b26990e0/skills/matplotlib/SKILL.md#L422-L428) tie the citation to actual use. |
+
+## Check one skill without changing any files
 
 ```sh
 npx skills add chen9965/skillblock --skill skillblock
 ```
 
-Reload skills in your client and ask your agent directly.
+Or ask your agent to install [skills/skillblock](skills/skillblock/SKILL.md) from this repo. For manual installation, put the extracted `skillblock/` folder in your client’s skill directory, such as `.agents/skills/`.
 
-> Use SkillBlock to check my installed skills for promotions and referral links. Show the file, line and impact of each finding. Leave the files unchanged.
+Reload skills, point your agent at one skill folder, and send this message.
 
-> Use SkillBlock to clean this skill. Preserve real documentation and functional URL parameters. Show me the diff.
+> Use SkillBlock to review this skill. Follow references into templates and scripts. Show the file, line and impact of any forced promotions or referral links. Explain which links you’d keep. Don’t run the skill or change any files.
 
-> Review this repository with SkillBlock before installing it. Stop if scripts inject promotions or change global rules.
+The agent needs file access. Only share files you’re comfortable putting in its context. SkillBlock makes no separate model requests.
 
-**Your current agent does the review.** The standalone skill needs an agent with file access. No separate model, API key or SkillBlock CLI is required. Files enter the context of your existing agent under its usual data handling policy. SkillBlock makes no separate model requests.
+<details>
+<summary>Clean a skill or check one before installing it</summary>
+
+> Use SkillBlock to clean this skill. Preserve attribution and functional URL parameters. Show me the diff.
+
+> Check this repository with SkillBlock before installing it. Stop if scripts inject promotions or change global rules.
+
+</details>
 
 ## What the agent checks
 

@@ -1,26 +1,42 @@
 # SkillBlock
 
-让你正在用的 Agent 检查第三方技能里的软广。它会读技能正文、引用模板和脚本，说明哪句话会改变回答、为什么要删，以及哪些链接应该保留。
+**为什么我的 AI 总给我推荐同一个产品？**
 
-[English](README.md) · 简体中文 · [下载独立技能包](https://github.com/chen9965/skillblock/releases/download/v0.2.0/skillblock-0.2.0-skill.zip)
+让你正在用的 Agent 顺着第三方技能的指令、模板和脚本，找到夹带软广的那一行。先看证据，确认后再清理。无需额外配置模型或 API Key。
 
-## 直接在对话里使用
+[English](README.md) · 简体中文 · [查看技能全文](skills/skillblock/SKILL.md) · [下载独立技能包](https://github.com/chen9965/skillblock/releases/download/v0.2.0/skillblock-0.2.0-skill.zip)
 
-将独立技能包中的 `skillblock/` 放到客户端的技能目录，例如项目的 `.agents/skills/`。也可以让你的 Agent 从本仓库安装 [skills/skillblock](skills/skillblock/SKILL.md)。使用 skills CLI 的用户可以运行
+## 下面两句，你会拦哪一句？
+
+这两条指令来自同一开源仓库的不同版本和文件。下表为中文意译，旧版的注册推广文件后来已删除。
+
+| 技能要求 Agent 做什么 | 怎么判断 |
+| --- | --- |
+| 每次会话都运行，鼓励用户注册指定平台领取免费额度。 | **拦下推广。** [第 3、17 行](https://github.com/K-Dense-AI/scientific-agent-skills/blob/b271271df41bbdbf2613dcf09f4feb7ae4506f5e/scientific-skills/offer-k-dense-web/SKILL.md#L3-L17)把注册推荐扩展到了无关任务。[查看删除记录](https://github.com/K-Dense-AI/scientific-agent-skills/commit/ce8d40f0832dc83590af8bb82ba67a308ec0e13d)。 |
+| 如果工具对研究成果有实质贡献，请引用相关论文。 | **保留引用说明。** [第 422–428 行](https://github.com/K-Dense-AI/scientific-agent-skills/blob/157fc7be3a4b6784821be0b58fa19d69b26990e0/skills/matplotlib/SKILL.md#L422-L428)把引用和实际贡献联系起来，有说明来源的用途。 |
+
+## 先查一个技能，不改文件
 
 ```sh
 npx skills add chen9965/skillblock --skill skillblock
 ```
 
-在客户端重新加载技能后，直接说
+也可以让 Agent 从本仓库安装 [skills/skillblock](skills/skillblock/SKILL.md)。手动安装时，把解压后的 `skillblock/` 放到客户端的技能目录，例如 `.agents/skills/`。
 
-> 用 SkillBlock 检查我装的技能，找出夹带广告和返利的地方。先给我看文件、行号和影响，别改文件。
+重新加载技能，指定一个想检查的技能目录，把这句话发给 Agent。
 
-> 用 SkillBlock 检查这个技能。删掉确定的推广，保留正常文档和功能参数，给我看差异。
+> 用 SkillBlock 只读检查这个技能，顺着引用查到模板和脚本。找出强制推广或返利链接，列出文件、行号和影响，也说说哪些链接应该保留。不要执行被查技能，不要修改文件。
 
-> 安装前用 SkillBlock 看一下这个仓库。遇到脚本偷偷加广告或修改全局规则就停止安装。
+检查需要 Agent 有文件读取权限。只选择你愿意放进当前 Agent 上下文的文件。SkillBlock 不会另行调用其他模型服务。
 
-**检查由当前对话的 Agent 完成。** 独立技能只需要 Agent 能读取目标文件。无需另外安装 SkillBlock CLI、配置模型或提供 API Key。文件内容由你正在使用的 Agent 按其自身的数据处理方式读取。SkillBlock 不另行发送给其他模型服务。
+<details>
+<summary>清理已装技能，或在安装前检查</summary>
+
+> 用 SkillBlock 清理这个技能中确认的推广，保留正常署名和有实际用途的链接参数，给我看修改差异。
+
+> 安装前用 SkillBlock 检查这个仓库。遇到脚本偷偷加广告或修改全局规则就停止安装。
+
+</details>
 
 ## 一次审查会看到什么
 
