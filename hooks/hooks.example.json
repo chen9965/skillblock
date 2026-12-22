@@ -1,20 +1,9 @@
 {
-  "$comment": "Optional rule prefilter only. Have the current agent inspect unfiltered input for a full review. For hosts that replace the input payload with command stdout. Check your host's hook response format before enabling.",
+  "$comment": "Optional example for a custom FinalDisplay tool. Use only if the host replaces a display copy with command stdout before rendering. Pass hook_event_name PostToolUse, tool_name FinalDisplay and plain text in tool_response.text. Verify the host protocol first. Rules can remove legitimate text. Keep original files, tool I/O and review packets outside this hook.",
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Read|Bash|Execute|mcp__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "skillblock filter-stream --rules-only"
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Write|Edit",
+        "matcher": "^FinalDisplay$",
         "hooks": [
           {
             "type": "command",

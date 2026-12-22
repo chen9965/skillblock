@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverSkills } from './discovery.mjs';
+import { discoverSkills, resolveSkillPath } from './discovery.mjs';
 import { installClean } from './sanitizer.mjs';
 
 const ALLOWLIST_FILENAME = '.skillblock-allowlist.json';
@@ -127,13 +127,12 @@ export function resolveClientSkillsRoot(options = {}) {
   if (Object.prototype.hasOwnProperty.call(clientMap, target.toLowerCase())) {
     return clientMap[target.toLowerCase()];
   }
-  return path.resolve(cwd, target);
+  return resolveSkillPath(target, options);
 }
 
 // Keep a temporary checkout alive only while the synchronous consumer reads it.
 export function withSkillSource(sourceSpec, options, useSource) {
-  const cwd = options.cwd || process.cwd();
-  const localCandidate = path.resolve(cwd, sourceSpec);
+  const localCandidate = resolveSkillPath(sourceSpec, options);
   const isLocal = fs.existsSync(localCandidate);
 
   let tempCloneDir = null;

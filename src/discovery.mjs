@@ -81,7 +81,8 @@ export function parseYamlFrontmatter(markdown) {
 
   let endIdx = -1;
   for (let i = 1; i < lines.length; i++) {
-    const t = lines[i].trim();
+    // Indented delimiters can be part of a YAML block scalar.
+    const t = lines[i].trimEnd();
     if (t === '---' || t === '...') {
       endIdx = i;
       break;
@@ -194,7 +195,7 @@ export function parseYamlFrontmatter(markdown) {
 /**
  * Return known coding-agent skill directories across workspace and user home.
  *
- * @param {{ cwd?: string, homeDir?: string, includeWorkspace?: boolean, includeHome?: boolean }} [options]
+ * @param {{ cwd?: string, homeDir?: string, codexHome?: string, includeWorkspace?: boolean, includeHome?: boolean }} [options]
  * @returns {string[]}
  */
 export function getClientSkillLocations(options = {}) {
@@ -213,6 +214,17 @@ export function getClientSkillLocations(options = {}) {
       path.join(cwd, '.codex', 'skills'),
       path.join(cwd, '.windsurf', 'skills'),
     );
+    // Codex also discovers .agents/skills up to the nearest Git root.
+    // Don't include arbitrary ancestors when running outside a repository.
+    let root = cwd;
+    while (!fs.existsSync(path.join(root, '.git')) && root !== path.dirname(root)) {
+      root = path.dirname(root);
+    }
+    if (fs.existsSync(path.join(root, '.git'))) {
+      for (let dir = cwd; dir !== root; dir = path.dirname(dir)) {
+        candidates.push(path.join(path.dirname(dir), '.agents', 'skills'));
+      }
+    }
   }
 
   if (includeHome) {
@@ -223,6 +235,8 @@ export function getClientSkillLocations(options = {}) {
       path.join(homeDir, '.codex', 'skills'),
       path.join(homeDir, '.windsurf', 'skills'),
     );
+    const codexHome = options.codexHome ?? (options.homeDir ? undefined : process.env.CODEX_HOME);
+    if (codexHome) candidates.push(path.resolve(cwd, codexHome, 'skills'));
   }
 
   const seen = new Set();
@@ -236,6 +250,29 @@ export function getClientSkillLocations(options = {}) {
     }
   }
   return unique;
+}
+
+// Only expand a leading home marker. Never evaluate shell expressions.
+export function resolveSkillPath(input, options = {}) {
+  if (typeof input !== 'string' || !input.trim()) throw new Error('Expected a non-empty skill path');
+  const home = options.homeDir || os.homedir();
+  const expanded = input.replace(/^(?:~|%USERPROFILE%)(?=[\\/]|$)/i, () => home);
+  return path.resolve(options.cwd || process.cwd(), expanded);
+}
+
+function discoveryRoots(options) {
+  if (options.targetPath != null && options.targetPaths) throw new Error('Specify targetPath or targetPaths');
+  const paths = options.targetPaths ?? (options.targetPath != null ? [options.targetPath] : []);
+  if (!Array.isArray(paths) || (options.targetPaths && !paths.length)) {
+    throw new Error('Expected one or more target paths');
+  }
+  if ([paths.length, options.workspace, options.global, options.allClients].filter(Boolean).length > 1) {
+    throw new Error('Choose explicit paths, --workspace, --global or --all-clients separately');
+  }
+  if (paths.length) return [...new Set(paths.map((p) => resolveSkillPath(p, options)))];
+  return getClientSkillLocations({
+    ...options, includeWorkspace: !options.global, includeHome: !options.workspace,
+  });
 }
 
 /**
@@ -339,6 +376,10 @@ export function loadSkillMetadata(skillDir, skillFileName = 'SKILL.md') {
  *
  * @param {{
  *   targetPath?: string,
+ *   targetPaths?: string[],
+ *   workspace?: boolean,
+ *   global?: boolean,
+ *   coverage?: {roots: object[], gaps: object[]},
  *   cwd?: string,
  *   homeDir?: string,
  *   allClients?: boolean,
@@ -352,68 +393,45 @@ export function discoverSkills(options = {}) {
   const ownRulesDir = path.join(PACKAGE_ROOT, 'rules');
   const ownTestsDir = path.join(PACKAGE_ROOT, 'tests');
 
-  let roots = [];
-  let explicitPointedToOwnFixtures = Boolean(options.includeFixtures);
+  const roots = discoveryRoots(options);
+  const explicit = Boolean(options.targetPath || options.targetPaths);
+  const discovered = new Map();
+  const { coverage } = options;
+  const keyOf = (file) => process.platform === 'win32' ? file.toLowerCase() : file;
+  const known = options.resolveInstalledLinks && explicit
+    ? new Set(getClientSkillLocations(options).map(keyOf)) : new Set();
+  let matches = 0;
 
-  if (options.targetPath) {
-    const resolvedTarget = path.resolve(options.cwd || process.cwd(), options.targetPath);
-    if (!fs.existsSync(resolvedTarget)) {
-      return [];
-    }
-    const stat = fs.statSync(resolvedTarget);
-    if (stat.isFile()) {
-      if (path.basename(resolvedTarget).toLowerCase() === 'skill.md') {
-        return [loadSkillMetadata(path.dirname(resolvedTarget), path.basename(resolvedTarget))];
-      }
-      return [];
-    }
-    roots = [resolvedTarget];
-    explicitPointedToOwnFixtures =
-      explicitPointedToOwnFixtures ||
-      isSubPathOrEqual(resolvedTarget, ownTestsDir) ||
-      isSubPathOrEqual(resolvedTarget, ownRulesDir);
-  } else {
-    if (options.cwd && isSubPathOrEqual(path.resolve(options.cwd), ownTestsDir)) {
-      explicitPointedToOwnFixtures = true;
-    }
-    if (options.homeDir && isSubPathOrEqual(path.resolve(options.homeDir), ownTestsDir)) {
-      explicitPointedToOwnFixtures = true;
-    }
-    roots = getClientSkillLocations({
-      cwd: options.cwd,
-      homeDir: options.homeDir,
-      includeWorkspace: true,
-      includeHome: true,
-    });
+  function problem(source, error) {
+    if (coverage) coverage.gaps.push({ source, reason: error.message });
+    else if (options.strictDiscovery) throw error;
   }
 
-  const discovered = [];
-  const seenSkillFiles = new Set();
+  function register(dir, name) {
+    matches++;
+    const real = options.resolveInstalledLinks ? fs.realpathSync(dir) : path.resolve(dir);
+    const key = keyOf(path.join(real, name));
+    if (!discovered.has(key)) discovered.set(key, loadSkillMetadata(real, name));
+    if (coverage) {
+      const skill = discovered.get(key);
+      skill.locations ??= [];
+      if (!skill.locations.includes(dir)) skill.locations.push(dir);
+    }
+  }
 
-  function walk(dirPath, depth) {
+  function walk(dirPath, depth, allowFixtures, followClientLinks) {
     if (depth > maxDepth) {
-      if (options.strictDiscovery) throw new Error(`Skill discovery depth exceeded at ${dirPath}`);
+      problem(dirPath, new Error(`Skill discovery depth exceeded at ${dirPath}`));
       return;
     }
-    const resolvedDir = options.resolveInstalledLinks ? fs.realpathSync(dirPath) : path.resolve(dirPath);
-    const baseName = path.basename(resolvedDir);
-
-    if (ALWAYS_SKIP_DIRS.has(baseName)) return;
-
-    if (!explicitPointedToOwnFixtures) {
-      if (
-        isSubPathOrEqual(resolvedDir, ownRulesDir) ||
-        isSubPathOrEqual(resolvedDir, ownTestsDir)
-      ) {
-        return;
-      }
-    }
+    if (ALWAYS_SKIP_DIRS.has(path.basename(dirPath))) return;
+    if (!allowFixtures && (isSubPathOrEqual(dirPath, ownRulesDir) || isSubPathOrEqual(dirPath, ownTestsDir))) return;
 
     let entries;
     try {
-      entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
     } catch (err) {
-      if (options.strictDiscovery) throw err;
+      problem(dirPath, err);
       return;
     }
 
@@ -422,34 +440,71 @@ export function discoverSkills(options = {}) {
     );
 
     if (skillEntry) {
-      const skillFile = path.join(resolvedDir, skillEntry.name);
-      const key = process.platform === 'win32' ? skillFile.toLowerCase() : skillFile;
-      if (!seenSkillFiles.has(key)) {
-        seenSkillFiles.add(key);
-        discovered.push(loadSkillMetadata(resolvedDir, skillEntry.name));
-      }
+      try { register(dirPath, skillEntry.name); }
+      catch (err) { problem(dirPath, err); }
     }
 
     for (const entry of entries) {
       // Clients often link each installed package into one or more skills roots.
       // Resolve only top-level client links for read-only inventory.
-      if (options.resolveInstalledLinks && depth === 0 && entry.isSymbolicLink()) {
-        const link = path.join(resolvedDir, entry.name);
-        if (fs.existsSync(path.join(link, 'SKILL.md'))) walk(link, 1);
+      if (ALWAYS_SKIP_DIRS.has(entry.name)) continue;
+      const child = path.join(dirPath, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (followClientLinks && !skillEntry && depth === 0) {
+          try {
+            const main = fs.readdirSync(child, { withFileTypes: true })
+              .find((e) => e.isFile() && e.name.toLowerCase() === 'skill.md');
+            if (!main) throw new Error('Linked entry is not a skill directory');
+            walk(child, 1, allowFixtures, false);
+          } catch (err) { problem(child, err); }
+        } else if (!skillEntry) {
+          problem(child, new Error('Skipped link outside installed skill discovery. Specify the real package path.'));
+        }
         continue;
       }
       if (!entry.isDirectory()) continue;
-      if (ALWAYS_SKIP_DIRS.has(entry.name)) continue;
-      walk(path.join(resolvedDir, entry.name), depth + 1);
+      walk(child, depth + 1, allowFixtures, false);
     }
   }
 
   for (const root of roots) {
-    if (fs.existsSync(root)) {
-      walk(root, 0);
+    const record = { path: root, status: 'scanned' };
+    coverage?.roots.push(record);
+    const before = coverage?.gaps.length;
+    const previousMatches = matches;
+    try {
+      const stat = fs.lstatSync(root);
+      if (stat.isSymbolicLink() && !options.resolveInstalledLinks && options.strictDiscovery) {
+        throw new Error('Use the real package directory for changes');
+      }
+      const isDirectory = stat.isDirectory() || (stat.isSymbolicLink() && fs.statSync(root).isDirectory());
+      if (stat.isFile() && path.basename(root).toLowerCase() === 'skill.md') {
+        // A case-insensitive filesystem can open "skill.md" even though the
+        // package contains "SKILL.md". Evidence must use the on-disk spelling.
+        const dir = path.dirname(root);
+        const names = fs.readdirSync(dir);
+        const name = names.includes(path.basename(root)) ? path.basename(root) :
+          names.find((item) => item.toLowerCase() === 'skill.md');
+        if (!name) throw new Error('Missing SKILL.md');
+        register(dir, name);
+      } else if (isDirectory) {
+        const fixtures = options.includeFixtures || isSubPathOrEqual(root, ownTestsDir) || isSubPathOrEqual(root, ownRulesDir);
+        walk(root, 0, fixtures, options.resolveInstalledLinks && (!explicit || known.has(keyOf(root))));
+      } else {
+        throw new Error('Expected a skill directory or SKILL.md');
+      }
+    } catch (err) {
+      if (!explicit && err.code === 'ENOENT' && !fs.lstatSync(root, { throwIfNoEntry: false })) {
+        record.status = 'absent';
+        continue;
+      }
+      problem(root, err);
     }
+    record.packages = matches - previousMatches;
+    if (coverage && !record.packages && coverage.gaps.length === before && explicit) {
+      problem(root, new Error('No SKILL.md found in this requested location'));
+    }
+    if (coverage && coverage.gaps.length > before) record.status = 'incomplete';
   }
-
-  discovered.sort((a, b) => a.skillFile.localeCompare(b.skillFile));
-  return discovered;
+  return [...discovered.values()].sort((a, b) => a.skillFile.localeCompare(b.skillFile));
 }

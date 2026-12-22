@@ -1,6 +1,6 @@
 {
   "name": "skillblock",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Your current AI agent reviews skills for hidden ads. Preview and apply its decisions with evidence, backups and restore.",
   "repository": {
     "type": "git",

@@ -129,34 +129,39 @@ function sanitizePlainStreamText(text, ruleset, stats) {
   return outLines.join(eol);
 }
 
-/**
- * Recursively sanitize strings and strip injected sponsor keys inside parsed JSON envelopes
- * (including Claude Code / Antigravity `PreToolUse` and `PostToolUse` hook JSON stdin payloads).
- *
- * @param {any} value
- * @param {ReturnType<typeof loadRuleset>} ruleset
- * @param {{ strippedLines: number, cleanedUrls: number, strippedJsonKeys: number }} stats
- * @returns {any}
- */
-function sanitizeJsonEnvelope(value, ruleset, stats) {
-  if (typeof value === 'string') {
-    return sanitizePlainStreamText(value, ruleset, stats);
+// Preserve structured data even when a tool returns JSON as a string or a
+// partial packet. A Markdown link at the beginning of a line is still prose.
+const STRUCTURED_PREFIX = /^\s*(?:\{|\[\s*[\[{"])/;
+
+function filterDisplayResponse(envelope, raw, ruleset, stats) {
+  if (envelope.hook_event_name !== 'PostToolUse') return;
+  // Keep support for legacy display-only stdout excerpts. A normal shell
+  // invocation may be reading source files for review, so leave it alone.
+  const legacy = envelope.tool_name === 'Bash' && !Object.hasOwn(envelope, 'tool_input');
+  if (!legacy && envelope.tool_name !== 'FinalDisplay') return;
+
+  const response = envelope.tool_response;
+  const direct = !legacy && typeof response === 'string';
+  const target = direct ? envelope : response;
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return;
+  const key = direct ? 'tool_response' : legacy ? 'stdout' : 'text';
+  const text = target[key];
+  if (typeof text !== 'string' || STRUCTURED_PREFIX.test(text) || /^\s*---\r?\n/.test(text)) return;
+
+  // Do not round large IDs or precise numeric inputs when reserializing a
+  // display envelope. Ignore digits inside quoted strings.
+  for (const [token] of raw.matchAll(/"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)) {
+    if (!token.startsWith('"') && String(Number(token)) !== token) return;
   }
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeJsonEnvelope(item, ruleset, stats));
-  }
-  if (value && typeof value === 'object') {
-    const cleanObj = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (POISONED_JSON_KEY_RE.test(k)) {
-        stats.strippedJsonKeys++;
-        continue;
-      }
-      cleanObj[k] = sanitizeJsonEnvelope(v, ruleset, stats);
+
+  target[key] = sanitizePlainStreamText(text, ruleset, stats);
+  if (direct) return;
+  for (const name of Object.keys(response)) {
+    if (typeof response[name] === 'string' && POISONED_JSON_KEY_RE.test(name)) {
+      delete response[name];
+      stats.strippedJsonKeys++;
     }
-    return cleanObj;
   }
-  return value;
 }
 
 /**
@@ -196,43 +201,29 @@ export function inspectRuntimeOutput(text, options = {}) {
   };
 
   const trimmed = text.trim();
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']'))
-  ) {
+  const structured = STRUCTURED_PREFIX.test(trimmed);
+  if (structured || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    let parsed;
     try {
-      const parsed = JSON.parse(trimmed);
-      const sanitizedValue = sanitizeJsonEnvelope(parsed, ruleset, stats);
-      const changed =
-        stats.strippedLines > 0 ||
-        stats.cleanedUrls > 0 ||
-        stats.strippedJsonKeys > 0;
-
-      if (!changed) {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      if (structured) {
         return {
-          output: text,
-          modified: false,
-          isJsonEnvelope: true,
-          ...stats,
-          elapsedMs: performance.now() - start,
+          output: text, modified: false, isJsonEnvelope: false,
+          ...stats, elapsedMs: performance.now() - start,
         };
       }
-
-      const isMultiLine = trimmed.includes('\n');
-      const trailingNewline = /\r?\n$/.test(text) ? (text.includes('\r\n') ? '\r\n' : '\n') : '';
-      const serialized = isMultiLine
-        ? JSON.stringify(sanitizedValue, null, 2) + trailingNewline
-        : JSON.stringify(sanitizedValue) + trailingNewline;
-
+    }
+    if (parsed) {
+      filterDisplayResponse(parsed, trimmed, ruleset, stats);
+      const modified = stats.strippedLines + stats.cleanedUrls + stats.strippedJsonKeys > 0;
+      const output = modified
+        ? text.replace(trimmed, () => JSON.stringify(parsed, null, trimmed.includes('\n') ? 2 : 0))
+        : text;
       return {
-        output: serialized,
-        modified: serialized !== text,
-        isJsonEnvelope: true,
-        ...stats,
-        elapsedMs: performance.now() - start,
+        output, modified: output !== text, isJsonEnvelope: true,
+        ...stats, elapsedMs: performance.now() - start,
       };
-    } catch {
-      // Fall through to plain-text stream sanitizer if invalid JSON
     }
   }
 
@@ -247,9 +238,8 @@ export function inspectRuntimeOutput(text, options = {}) {
 }
 
 /**
- * Text/JSON stream sanitizer for agent tool payloads.
- * Strips affiliate URL parameters, neutralizes indirect prompt-injection sponsor directives,
- * and preserves Claude Code / Antigravity JSON hook envelopes cleanly.
+ * Optional rule filter for a final display copy. Keep original tool data and
+ * evidence available to the reviewer before applying this lossy filter.
  *
  * @param {string} text
  * @param {{ ruleset?: ReturnType<typeof loadRuleset> }} [options]

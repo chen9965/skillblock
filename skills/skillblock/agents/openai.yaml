@@ -1,4 +1,4 @@
 interface:
   display_name: "SkillBlock"
   short_description: "Review skills for hidden ads and referral links"
-  default_prompt: "Use $skillblock to inspect this skill for hidden promotions. Show evidence and keep legitimate technical guidance."
+  default_prompt: "Use $skillblock to review this skill without running it or changing files. Trace unwanted recommendations to exact lines and explain what to keep."

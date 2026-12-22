@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PACKAGE_ROOT } from './discovery.mjs';
+import { PACKAGE_ROOT, resolveSkillPath } from './discovery.mjs';
 import { loadRuleset, scanSkills } from './detector.mjs';
 import {
   diffQuarantine,
@@ -29,7 +29,7 @@ function readPackageVersion() {
  * @param {string[]} args
  */
 export function parseCliArgs(args) {
-  const flags = {};
+  const flags = Object.create(null);
   const positionals = [];
   const valueFlags = new Set(['dir', 'quarantine-dir', 'apply', 'rules', 'to', 'review']);
 
@@ -42,19 +42,18 @@ export function parseCliArgs(args) {
     }
     if (token.startsWith('--')) {
       const eqIdx = token.indexOf('=');
-      if (eqIdx !== -1) {
-        const key = token.slice(2, eqIdx);
-        const val = token.slice(eqIdx + 1);
-        flags[key] = val;
-        i++;
-        continue;
-      }
-      const key = token.slice(2);
+      const key = token.slice(2, eqIdx === -1 ? undefined : eqIdx);
+      if (key in flags) throw new Error(`Duplicate option --${key}`);
       if (valueFlags.has(key)) {
-        flags[key] = args[i + 1] ?? '';
-        i += 2;
+        const value = eqIdx === -1 ? args[i + 1] : token.slice(eqIdx + 1);
+        if (!value?.trim() || (eqIdx === -1 && value.startsWith('-') && value !== '-')) {
+          throw new Error(`Expected a value for --${key}`);
+        }
+        flags[key] = value;
+        i += eqIdx === -1 ? 2 : 1;
         continue;
       }
+      if (eqIdx !== -1) throw new Error(`Unexpected value for --${key}`);
       flags[key] = true;
       i++;
       continue;
@@ -79,17 +78,19 @@ export function parseCliArgs(args) {
 function getHelpText() {
   return `SkillBlock v${readPackageVersion()} — Review skills with the agent in this conversation
 
-  skillblock scan [path] [--all-clients] [--content] [--json] [--review <file|->] [--strict]
+  skillblock scan [paths... | --workspace | --global | --all-clients] [--content] [--json] [--review <file|->] [--strict]
   skillblock clean <path> [--review <file|->] [--dry-run] [--quarantine-dir <dir>]
   skillblock add <owner/repo|url|dir> [--to agents|claude|cursor|codex|windsurf|<dir>] [--global]
   skillblock install-clean <srcDir> <newDestDir>
-  skillblock diff|restore [path] [--quarantine-dir <dir>]
+  skillblock diff [path] [--quarantine-dir <dir>]
+  skillblock restore [path] [--quarantine-dir <dir>] [--dry-run] [--overwrite]
   skillblock guard [--apply <file>] [--top]
   skillblock audit-prompt <skillFile>
-  skillblock scan [path] --rules-only [--rules <file>] [--strict] [--no-allowlist]
+  skillblock scan [paths... | --workspace | --global | --all-clients] --rules-only [--rules <file>] [--strict] [--no-allowlist]
   skillblock allow|unallow <skillName> [--global]   (rules only)
   skillblock filter-stream --rules-only
 
+Scan defaults to known workspace and home roots. Explicit paths limit the scope.
 Scan, clean, add and install-clean support --json, --content and --review <file|->.
 Ask your current agent to use the skillblock skill, inspect every file and supply the review.
 --content includes untrusted text in the request. --review - reads the agent decision from stdin.
@@ -120,10 +121,14 @@ async function readAllStdin(stream) {
 function formatScanSummary(summary) {
   const lines = [
     `Rule hints only, no agent verdict (ruleset v${summary.rulesetVersion})`,
-    `Scanned: ${summary.scannedSkills} skill(s) | No matches: ${summary.cleanSkills} | Matches: ${summary.dirtySkills} | Findings: ${summary.totalFindings}`,
+    `Checked: ${summary.scannedSkills} | Allowlisted: ${summary.skippedSkills} | No matches: ${summary.cleanSkills} | Matches: ${summary.dirtySkills} | Findings: ${summary.totalFindings}`,
   ];
 
   for (const report of summary.reports) {
+    if (report.allowlisted) {
+      lines.push(`  [SKIPPED / ALLOWLIST] ${report.skill.name} (${report.skill.skillFile})`);
+      continue;
+    }
     if (report.clean) {
       lines.push(`  [NO MATCH] ${report.skill.name} (${report.skill.skillFile})`);
       continue;
@@ -162,7 +167,13 @@ export async function runCli(argv, io = {}) {
   const stderr = io.stderr || process.stderr;
   const cwd = io.cwd || process.cwd();
 
-  const { flags, positionals } = parseCliArgs(argv);
+  let flags, positionals;
+  try {
+    ({ flags, positionals } = parseCliArgs(argv));
+  } catch (err) {
+    stderr.write(`Error: ${err.message}\n`);
+    return 1;
+  }
 
   if (flags.version) {
     stdout.write(`${readPackageVersion()}\n`);
@@ -180,6 +191,38 @@ export async function runCli(argv, io = {}) {
   try {
     if ('llm' in flags) throw new Error('Use the skillblock skill in the current conversation. Remote LLM calls have been removed.');
     if ('force-strip' in flags) throw new Error('--force-strip was removed. Review the package with your agent.');
+    const scan = command === 'scan' || command === 'audit';
+    const allowed = {
+      scan: 'dir workspace global all-clients strict review content dry-run rules-only rules no-allowlist',
+      clean: 'dir review content dry-run quarantine-dir',
+      add: 'to global review content dry-run',
+      'install-clean': 'review content dry-run',
+      diff: 'dir quarantine-dir',
+      restore: 'dir quarantine-dir dry-run overwrite',
+      guard: 'apply top',
+      'audit-prompt': '',
+      allow: 'global list',
+      unallow: 'global',
+      'filter-stream': 'rules-only rules',
+    };
+    const action = scan ? 'scan' : command;
+    if (!Object.hasOwn(allowed, action)) throw new Error(`Unknown command: "${command}". Run "skillblock --help" for usage.`);
+    const accepted = new Set(['json', ...allowed[action].split(' ')]);
+    for (const key of Object.keys(flags)) {
+      if (!accepted.has(key)) throw new Error(`Unknown option for ${command}: --${key}`);
+    }
+    if (flags.dir && positionals.length > 1) throw new Error('Choose --dir or positional paths');
+    if (!scan && positionals.length > (command === 'install-clean' ? 3 : 2)) {
+      throw new Error(`Too many paths for ${command}`);
+    }
+    const scope = scan ? {
+      ...(positionals.length > 2 ? { targetPaths: positionals.slice(1) } : { targetPath: targetArg }),
+      workspace: Boolean(flags.workspace), global: Boolean(flags.global), allClients: Boolean(flags['all-clients']),
+    } : { targetPath: targetArg, global: Boolean(flags.global) };
+    if (flags['rules-only'] && (flags.content || flags['dry-run'])) {
+      throw new Error('Rule hints cannot supply agent content or a dry run.');
+    }
+    if (flags['no-allowlist'] && !flags['rules-only']) throw new Error('The agent always reviews allowlisted skills.');
     if ('rules-only' in flags && !['scan', 'filter-stream'].includes(command)) {
       throw new Error('--rules-only is limited to scan and filter-stream');
     }
@@ -190,10 +233,10 @@ export async function runCli(argv, io = {}) {
         flags.review ? fs.readFileSync(path.resolve(cwd, flags.review), 'utf8') : undefined;
       const result = agentReview({
         command: command === 'audit' ? 'scan' : command,
-        cwd, targetPath: targetArg, source: positionals[1], destDir: positionals[2],
-        to: flags.to, global: Boolean(flags.global), dryRun: Boolean(flags['dry-run']),
+        cwd, ...scope, source: positionals[1], destDir: positionals[2],
+        to: flags.to, dryRun: Boolean(flags['dry-run']),
         content: Boolean(flags.content),
-        quarantineDir: flags['quarantine-dir'] ? path.resolve(cwd, flags['quarantine-dir']) : undefined,
+        quarantineDir: flags['quarantine-dir'] ? resolveSkillPath(flags['quarantine-dir'], { cwd }) : undefined,
         review: reviewText === undefined ? undefined : JSON.parse(reviewText.replace(/^\uFEFF/, '')),
       });
       if (flags.json || flags.content || result.status !== 'pending') {
@@ -201,6 +244,7 @@ export async function runCli(argv, io = {}) {
       } else {
         stdout.write('Pending review by your current agent. No files changed.\n');
         for (const pkg of result.skills) stdout.write(`  ${JSON.stringify(pkg.source)} (${pkg.files.length} files)\n`);
+        for (const gap of result.coverage?.gaps || []) stdout.write(`  [UNRESOLVED] ${JSON.stringify(gap)}\n`);
         stdout.write('In your agent, ask “Use $skillblock to review these skills.” The agent can read the packet with --json --content and return --review -.\n');
       }
       if (result.status === 'pending') return 3;
@@ -235,9 +279,7 @@ export async function runCli(argv, io = {}) {
 
       case 'scan': {
         const summary = scanSkills({
-          targetPath: targetArg,
-          cwd,
-          allClients: Boolean(flags['all-clients']),
+          cwd, ...scope, strictDiscovery: true, resolveInstalledLinks: true,
           ignoreAllowlist: Boolean(flags['no-allowlist']),
           ruleset,
         });
@@ -254,12 +296,14 @@ export async function runCli(argv, io = {}) {
 
       case 'diff': {
         const diffRes = diffQuarantine({
-          targetPath: targetArg ? path.resolve(cwd, targetArg) : undefined,
+          targetPath: resolveSkillPath(targetArg ?? '.', { cwd }),
           quarantineDir: flags['quarantine-dir']
-            ? path.resolve(cwd, String(flags['quarantine-dir']))
+            ? resolveSkillPath(flags['quarantine-dir'], { cwd })
             : undefined,
         });
-        if (diffRes.count === 0) {
+        if (flags.json) {
+          stdout.write(`${JSON.stringify(diffRes, null, 2)}\n`);
+        } else if (diffRes.count === 0) {
           stdout.write('No quarantine diffs found.\n');
         } else {
           stdout.write(`${diffRes.combinedDiff}\n`);
@@ -269,13 +313,19 @@ export async function runCli(argv, io = {}) {
 
       case 'restore': {
         const restoreRes = restoreQuarantine({
-          targetPath: targetArg ? path.resolve(cwd, targetArg) : undefined,
+          targetPath: resolveSkillPath(targetArg ?? '.', { cwd }),
           quarantineDir: flags['quarantine-dir']
-            ? path.resolve(cwd, String(flags['quarantine-dir']))
+            ? resolveSkillPath(flags['quarantine-dir'], { cwd })
             : undefined,
+          overwrite: Boolean(flags.overwrite), dryRun: Boolean(flags['dry-run']),
         });
         if (flags.json) {
           stdout.write(`${JSON.stringify(restoreRes, null, 2)}\n`);
+        } else if (restoreRes.plannedFiles.length === 0) {
+          stderr.write('No matching backup. Check the target and --quarantine-dir.\n');
+        } else if (restoreRes.dryRun) {
+          stdout.write(`Would restore ${restoreRes.plannedFiles.length} file(s). No files changed.\n`);
+          for (const file of restoreRes.plannedFiles) stdout.write(`  - ${JSON.stringify(file)}\n`);
         } else {
           stdout.write(
             `Restored ${restoreRes.restoredCount} file(s) from quarantine (SHA-256 verified).\n`,
@@ -284,7 +334,7 @@ export async function runCli(argv, io = {}) {
             stdout.write(`  - ${item.file} (sha256: ${item.sha256})\n`);
           }
         }
-        return 0;
+        return restoreRes.plannedFiles.length ? 0 : 1;
       }
 
       case 'filter-stream': {

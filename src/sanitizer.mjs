@@ -318,6 +318,29 @@ function quarantineEntryId(filePath) {
   return sha256Hex(key).slice(0, 16);
 }
 
+function within(root, file) {
+  const rel = path.relative(root, file);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
+// lstat every existing component, including dangling links and Windows junctions.
+// A missing leaf or directory is fine for restore, but never follow a link to create it.
+function checkPath(file, allowDirectory = false) {
+  const absolute = path.resolve(file);
+  let current = path.parse(absolute).root;
+  for (const part of absolute.slice(current.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    const stat = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return undefined;
+    if (stat.isDirectory() && (current !== absolute || allowDirectory)) continue;
+    if (current !== absolute || !stat.isFile() || stat.nlink !== 1) {
+      throw new Error(`Refusing linked or non-regular path: ${current}`);
+    }
+    return stat;
+  }
+  return fs.lstatSync(absolute);
+}
+
 /**
  * Determine target root directory and quarantine directory from target & options.
  *
@@ -332,7 +355,7 @@ export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mod
     : process.cwd();
 
   let targetRoot = baseTarget;
-  if (fs.existsSync(baseTarget) && fs.statSync(baseTarget).isFile()) {
+  if (checkPath(baseTarget, true)?.isFile()) {
     targetRoot = path.dirname(baseTarget);
   }
 
@@ -344,7 +367,7 @@ export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mod
   }
 
   const directQuarantine = path.join(targetRoot, '.skillblock-quarantine');
-  if (mode === 'write' || fs.existsSync(path.join(directQuarantine, 'manifest.json'))) {
+  if (mode === 'write' || checkPath(path.join(directQuarantine, 'manifest.json'))) {
     return {
       targetRoot,
       quarantineDir: directQuarantine,
@@ -357,7 +380,7 @@ export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mod
     const parent = path.dirname(current);
     if (parent === current) break;
     const candidate = path.join(parent, '.skillblock-quarantine');
-    if (fs.existsSync(path.join(candidate, 'manifest.json'))) {
+    if (checkPath(path.join(candidate, 'manifest.json'))) {
       return {
         targetRoot,
         quarantineDir: candidate,
@@ -372,6 +395,28 @@ export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mod
   };
 }
 
+function validAbsolutePath(file) {
+  return typeof file === 'string' && !file.includes('\0') && path.isAbsolute(file) &&
+    path.resolve(file) === file && (process.platform !== 'win32' ||
+      !/:|[. ](?:\\|$)/.test(file.slice(path.parse(file).root.length)));
+}
+
+function validateEntry(quarantineDir, id, entry) {
+  const validHash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const file = entry?.originalPath;
+  const main = entry?.skillFile;
+  if (!validAbsolutePath(file) || entry.id !== id || id !== quarantineEntryId(file) ||
+      entry.backupFile !== path.join('backups', `${id}.orig`) ||
+      !validHash(entry.originalSha256) || !validHash(entry.cleanedSha256) ||
+      !/\.(md|markdown|txt|rst)$/i.test(file) ||
+      file.split(path.sep).some((part) => /^(\.skillblock-quarantine|\.git|node_modules)$/i.test(part)) ||
+      within(path.join(quarantineDir, 'backups'), file) ||
+      (main !== undefined && (!validAbsolutePath(main) || path.basename(main).toLowerCase() !== 'skill.md' ||
+        !within(path.dirname(main), file)))) {
+    throw new Error(`Invalid quarantine manifest entry: ${id}`);
+  }
+}
+
 /**
  * Load quarantine manifest JSON or return an empty manifest object.
  *
@@ -379,14 +424,22 @@ export function resolveQuarantineLocation(targetPath, explicitQuarantineDir, mod
  */
 function loadQuarantineManifest(quarantineDir) {
   const manifestPath = path.join(quarantineDir, 'manifest.json');
-  if (!fs.existsSync(manifestPath)) {
+  if (!checkPath(manifestPath)) {
     return {
       schemaVersion: '1.0.0',
       updatedAt: new Date().toISOString(),
       entries: {},
     };
   }
-  return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (manifest?.schemaVersion !== '1.0.0' || !manifest.entries ||
+      typeof manifest.entries !== 'object' || Array.isArray(manifest.entries)) {
+    throw new Error(`Invalid quarantine manifest: ${manifestPath}`);
+  }
+  for (const [id, entry] of Object.entries(manifest.entries)) {
+    validateEntry(quarantineDir, id, entry);
+  }
+  return manifest;
 }
 
 /**
@@ -396,13 +449,22 @@ function loadQuarantineManifest(quarantineDir) {
  * @param {object} manifest
  */
 function saveQuarantineManifest(quarantineDir, manifest) {
-  fs.mkdirSync(quarantineDir, { recursive: true });
+  const manifestPath = path.join(quarantineDir, 'manifest.json');
+  checkPath(manifestPath);
   manifest.updatedAt = new Date().toISOString();
-  fs.writeFileSync(
-    path.join(quarantineDir, 'manifest.json'),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-    'utf8',
-  );
+  const tempPath = path.join(quarantineDir, `.manifest-${crypto.randomUUID()}.tmp`);
+  fs.writeFileSync(tempPath, `${JSON.stringify(manifest, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  fs.renameSync(tempPath, manifestPath);
+}
+
+function readBackup(quarantineDir, entry) {
+  const backupPath = path.join(quarantineDir, entry.backupFile);
+  if (!checkPath(backupPath)) throw new Error(`Quarantine backup missing for ${entry.originalPath}`);
+  const bytes = fs.readFileSync(backupPath);
+  if (sha256Hex(bytes) !== entry.originalSha256) {
+    throw new Error(`Quarantine SHA-256 mismatch for ${entry.originalPath}`);
+  }
+  return bytes;
 }
 
 /**
@@ -411,24 +473,46 @@ function saveQuarantineManifest(quarantineDir, manifest) {
  * @param {{
  *   quarantineDir: string,
  *   filePath: string,
+ *   skillFile?: string,
  *   skillName: string,
  *   originalBuffer: Buffer,
  *   cleanedBuffer: Buffer,
  *   findings: object[]
  * }} params
  */
-export function backupToQuarantine({
-  quarantineDir,
+export function backupToQuarantine(params) {
+  return backupBatchToQuarantine(params.quarantineDir, [params])[0];
+}
+
+// Plan the complete batch before changing the manifest. A later invalid backup
+// must not mark an earlier, still-unchanged file as having been edited again.
+export function backupBatchToQuarantine(quarantineDir, items, dryRun = false) {
+  if (!items.length) return [];
+  const manifest = loadQuarantineManifest(quarantineDir);
+  const entries = items.map((item) => prepareBackup(quarantineDir, manifest, item));
+  if (dryRun) return entries;
+  for (const [i, entry] of entries.entries()) {
+    if (!manifest.entries[entry.id]) {
+      const dest = path.join(quarantineDir, entry.backupFile);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, items[i].originalBuffer, { flag: 'wx', mode: 0o600 });
+      readBackup(quarantineDir, entry);
+    }
+    manifest.entries[entry.id] = entry;
+  }
+  saveQuarantineManifest(quarantineDir, manifest);
+  return entries;
+}
+
+function prepareBackup(quarantineDir, manifest, {
   filePath,
+  skillFile,
   skillName,
   originalBuffer,
   cleanedBuffer,
   findings,
 }) {
-  const backupsDir = path.join(quarantineDir, 'backups');
-  fs.mkdirSync(backupsDir, { recursive: true });
-
-  const manifest = loadQuarantineManifest(quarantineDir);
+  checkPath(filePath);
   const id = quarantineEntryId(filePath);
   const existing = manifest.entries[id];
   const currentDiskSha = sha256Hex(originalBuffer);
@@ -436,35 +520,28 @@ export function backupToQuarantine({
   const relBackupFile = path.join('backups', `${id}.orig`);
   const absBackupPath = path.join(quarantineDir, relBackupFile);
 
-  // Preserve original pristine backup if re-cleaning an already-quarantined file
-  if (
-    existing &&
-    existing.cleanedSha256 === currentDiskSha &&
-    fs.existsSync(absBackupPath)
-  ) {
-    manifest.entries[id] = {
-      ...existing,
-      cleanedSha256: cleanedSha,
-      quarantinedAt: new Date().toISOString(),
-      findings: [...(existing.findings || []), ...findings],
-    };
-  } else {
-    fs.writeFileSync(absBackupPath, originalBuffer);
-    manifest.entries[id] = {
-      id,
-      originalPath: path.resolve(filePath),
-      skillName,
-      backupFile: relBackupFile,
-      originalSha256: currentDiskSha,
-      cleanedSha256: cleanedSha,
-      originalByteLength: originalBuffer.length,
-      quarantinedAt: new Date().toISOString(),
-      findings,
-    };
+  // Never replace the only pristine copy or silently adopt a pre-existing backup.
+  if (existing) {
+    readBackup(quarantineDir, existing);
+    if (existing.cleanedSha256 !== currentDiskSha && existing.originalSha256 !== currentDiskSha) {
+      throw new Error(`Changed since last clean: ${filePath}. Choose a separate --quarantine-dir to keep both originals.`);
+    }
   }
-
-  saveQuarantineManifest(quarantineDir, manifest);
-  return manifest.entries[id];
+  const entry = {
+    id,
+    originalPath: path.resolve(filePath),
+    skillFile: skillFile ? path.resolve(skillFile) : existing?.skillFile,
+    skillName,
+    backupFile: relBackupFile,
+    originalSha256: existing?.originalSha256 ?? currentDiskSha,
+    cleanedSha256: cleanedSha,
+    originalByteLength: existing?.originalByteLength ?? originalBuffer.length,
+    quarantinedAt: new Date().toISOString(),
+    findings: existing?.cleanedSha256 === currentDiskSha ? [...(existing.findings || []), ...findings] : findings,
+  };
+  validateEntry(quarantineDir, id, entry);
+  if (!existing && checkPath(absBackupPath)) throw new Error(`Untracked quarantine backup: ${absBackupPath}`);
+  return entry;
 }
 
 /**
@@ -544,6 +621,7 @@ export function cleanSkills(options = {}) {
       quarantineEntry = backupToQuarantine({
         quarantineDir,
         filePath: skill.skillFile,
+        skillFile: skill.skillFile,
         skillName: skill.name,
         originalBuffer,
         cleanedBuffer,
@@ -599,6 +677,29 @@ export function createUnifiedDiff(beforeText, afterText, options = {}) {
 
   const n = a.length;
   const m = b.length;
+
+  // Bound both the LCS table and its per-row allocation overhead. For a large
+  // document, show the exact changed span as one replacement hunk instead.
+  if ((n + 1) * (m + 1) > 4_000_000 || n > 100_000) {
+    let prefix = 0;
+    let suffix = 0;
+    const shortest = Math.min(n, m);
+    while (prefix < shortest && a[prefix] === b[prefix]) prefix++;
+    if (prefix === n && prefix === m) return '';
+    while (prefix + suffix < shortest && a[n - suffix - 1] === b[m - suffix - 1]) suffix++;
+    const start = Math.max(0, prefix - contextLines);
+    const tail = Math.min(suffix, contextLines);
+    const range = (length) => {
+      const count = length - suffix + tail - start;
+      return `${count ? start + 1 : start},${count}`;
+    };
+    const out = [`--- ${fromLabel}`, `+++ ${toLabel}`, `@@ -${range(n)} +${range(m)} @@`];
+    for (let i = start; i < prefix; i++) out.push(` ${a[i]}`);
+    for (let i = prefix; i < n - suffix; i++) out.push(`-${a[i]}`);
+    for (let i = prefix; i < m - suffix; i++) out.push(`+${b[i]}`);
+    for (let i = n - suffix; i < n - suffix + tail; i++) out.push(` ${a[i]}`);
+    return out.join('\n');
+  }
 
   // Standard LCS dynamic programming table
   const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
@@ -689,20 +790,32 @@ export function createUnifiedDiff(beforeText, afterText, options = {}) {
  * @returns {object[]}
  */
 function matchQuarantineEntries(manifest, targetPath) {
-  const entries = Object.values(manifest.entries || {});
-  if (!targetPath) return entries;
+  const target = path.resolve(targetPath || process.cwd());
+  const stat = checkPath(target, true);
+  const main = !stat?.isDirectory() && path.basename(target).toLowerCase() === 'skill.md';
+  const root = main ? path.dirname(target) : target;
+  const entries = Object.values(manifest.entries);
+  const single = !main && (stat?.isFile() || entries.some((e) => !path.relative(target, e.originalPath)));
+  const knownPackages = new Set(entries
+    .filter((e) => path.basename(e.originalPath).toLowerCase() === 'skill.md')
+    .map((e) => path.dirname(e.originalPath)));
+  return entries.filter(({ originalPath, skillFile }) => {
+    if (!path.relative(target, originalPath)) return true;
+    if (single || !within(root, path.dirname(originalPath))) return false;
+    if (!main) return true;
+    if (skillFile && path.relative(target, skillFile)) return false;
 
-  const resolvedTarget = path.resolve(targetPath);
-  const normTarget =
-    process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
-
-  return entries.filter((entry) => {
-    const entryPath = path.resolve(entry.originalPath);
-    const normEntry =
-      process.platform === 'win32' ? entryPath.toLowerCase() : entryPath;
-    if (normEntry === normTarget) return true;
-    const rel = path.relative(normTarget, normEntry);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    // Older manifests have no package path. Also respect nested skills added since clean.
+    checkPath(originalPath);
+    let dir = path.dirname(originalPath);
+    while (path.relative(root, dir)) {
+      if (knownPackages.has(dir) ||
+          (fs.existsSync(dir) && fs.readdirSync(dir).some((name) => name.toLowerCase() === 'skill.md'))) {
+        return false;
+      }
+      dir = path.dirname(dir);
+    }
+    return true;
   });
 }
 
@@ -711,7 +824,7 @@ function matchQuarantineEntries(manifest, targetPath) {
  *
  * @param {string | object | undefined} targetOrOptions
  * @param {object} [maybeOptions]
- * @returns {{ targetPath?: string, quarantineDir?: string, keepBackup?: boolean }}
+ * @returns {{ targetPath?: string, quarantineDir?: string, keepBackup?: boolean, dryRun?: boolean, overwrite?: boolean }}
  */
 function normalizeQuarantineArgs(targetOrOptions, maybeOptions = {}) {
   if (typeof targetOrOptions === 'string') {
@@ -743,11 +856,8 @@ export function diffQuarantine(targetOrOptions, maybeOptions = {}) {
 
   const diffs = [];
   for (const entry of matched) {
-    const backupPath = path.join(quarantineDir, entry.backupFile);
-    if (!fs.existsSync(backupPath) || !fs.existsSync(entry.originalPath)) {
-      continue;
-    }
-    const beforeText = fs.readFileSync(backupPath, 'utf8');
+    const beforeText = readBackup(quarantineDir, entry).toString('utf8');
+    if (!checkPath(entry.originalPath)) continue;
     const afterText = fs.readFileSync(entry.originalPath, 'utf8');
     const diffText = createUnifiedDiff(beforeText, afterText, {
       fromLabel: `original: ${entry.originalPath} (sha256:${entry.originalSha256.slice(0, 12)})`,
@@ -774,8 +884,8 @@ export function diffQuarantine(targetOrOptions, maybeOptions = {}) {
 /**
  * Restore byte-exact original files from quarantine and verify SHA-256 integrity.
  *
- * @param {string | { targetPath?: string, quarantineDir?: string, keepBackup?: boolean }} [targetOrOptions]
- * @param {{ quarantineDir?: string, keepBackup?: boolean }} [maybeOptions]
+ * @param {string | { targetPath?: string, quarantineDir?: string, keepBackup?: boolean, dryRun?: boolean, overwrite?: boolean }} [targetOrOptions]
+ * @param {{ quarantineDir?: string, keepBackup?: boolean, dryRun?: boolean, overwrite?: boolean }} [maybeOptions]
  */
 export function restoreQuarantine(targetOrOptions, maybeOptions = {}) {
   const opts = normalizeQuarantineArgs(targetOrOptions, maybeOptions);
@@ -788,25 +898,27 @@ export function restoreQuarantine(targetOrOptions, maybeOptions = {}) {
   const manifest = loadQuarantineManifest(quarantineDir);
   const matched = matchQuarantineEntries(manifest, opts.targetPath);
 
+  // Verify the whole scope before touching any destination or consuming a backup.
+  const plan = matched.map((entry) => {
+    const backupBuffer = readBackup(quarantineDir, entry);
+    const current = checkPath(entry.originalPath) && sha256Hex(fs.readFileSync(entry.originalPath));
+    if (current && current !== entry.cleanedSha256 && current !== entry.originalSha256 && opts.overwrite !== true) {
+      throw new Error(`Changed since clean: ${entry.originalPath}. Use --overwrite to discard edits.`);
+    }
+    if (current && current !== entry.originalSha256) fs.accessSync(entry.originalPath, fs.constants.W_OK);
+    return { entry, backupBuffer, current };
+  });
+
+  const dryRun = Boolean(opts.dryRun);
+  const plannedFiles = matched.map((entry) => entry.originalPath);
   const restoredFiles = [];
-  for (const entry of matched) {
-    const backupPath = path.join(quarantineDir, entry.backupFile);
-    if (!fs.existsSync(backupPath)) {
-      throw new Error(
-        `Quarantine backup missing for ${entry.originalPath} (expected ${backupPath})`,
-      );
+  if (dryRun) return { quarantineDir, dryRun, plannedFiles, restoredCount: 0, restoredFiles };
+  for (const { entry, backupBuffer, current } of plan) {
+    if (current !== entry.originalSha256) {
+      checkPath(entry.originalPath);
+      fs.mkdirSync(path.dirname(entry.originalPath), { recursive: true });
+      fs.writeFileSync(entry.originalPath, backupBuffer, { flag: current ? 'w' : 'wx' });
     }
-
-    const backupBuffer = fs.readFileSync(backupPath);
-    const backupSha = sha256Hex(backupBuffer);
-    if (backupSha !== entry.originalSha256) {
-      throw new Error(
-        `Quarantine SHA-256 mismatch for ${entry.originalPath}: expected ${entry.originalSha256}, got ${backupSha}`,
-      );
-    }
-
-    fs.mkdirSync(path.dirname(entry.originalPath), { recursive: true });
-    fs.writeFileSync(entry.originalPath, backupBuffer);
 
     // Verify on-disk restored bytes match original SHA-256
     const diskBuffer = fs.readFileSync(entry.originalPath);
@@ -815,15 +927,6 @@ export function restoreQuarantine(targetOrOptions, maybeOptions = {}) {
       throw new Error(
         `Post-restore SHA-256 verification failed for ${entry.originalPath}: expected ${entry.originalSha256}, got ${diskSha}`,
       );
-    }
-
-    if (!opts.keepBackup) {
-      try {
-        fs.unlinkSync(backupPath);
-      } catch {
-        // Ignore unlink errors
-      }
-      delete manifest.entries[entry.id];
     }
 
     restoredFiles.push({
@@ -836,11 +939,15 @@ export function restoreQuarantine(targetOrOptions, maybeOptions = {}) {
   }
 
   if (matched.length > 0 && !opts.keepBackup) {
+    for (const entry of matched) delete manifest.entries[entry.id];
     saveQuarantineManifest(quarantineDir, manifest);
+    for (const entry of matched) fs.unlinkSync(path.join(quarantineDir, entry.backupFile));
   }
 
   return {
     quarantineDir,
+    dryRun,
+    plannedFiles,
     restoredCount: restoredFiles.length,
     restoredFiles,
   };

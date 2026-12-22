@@ -8,6 +8,7 @@ export {
   getClientSkillLocations,
   loadSkillMetadata,
   parseYamlFrontmatter,
+  resolveSkillPath,
 } from './discovery.mjs';
 
 export {

@@ -987,12 +987,14 @@ export function scanSkills(options = {}) {
 
   const totalFindings = reports.reduce((acc, r) => acc + r.findings.length, 0);
   const dirtySkills = reports.filter((r) => !r.clean).length;
+  const skippedSkills = reports.filter((r) => r.allowlisted).length;
 
   return {
     rulesetVersion: ruleset.version,
-    scannedSkills: reports.length,
+    scannedSkills: reports.length - skippedSkills,
+    skippedSkills,
     dirtySkills,
-    cleanSkills: reports.length - dirtySkills,
+    cleanSkills: reports.length - skippedSkills - dirtySkills,
     totalFindings,
     reports,
   };
